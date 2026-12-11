@@ -95,7 +95,7 @@ def test_prepared(index):
 
 
 def test_preparation_runs_once_per_reused_isolate(pytester: pytest.Pytester) -> None:
-    """Do not repeat manager preparation for every command in one isolate."""
+    """Do not repeat manager preparation for every shard in one isolate."""
     preparation = python_command("from pathlib import Path; assert not Path('prepared').exists(); Path('prepared').write_text('ok')")
     pytester.makepyfile('''
         import pytest
@@ -103,7 +103,7 @@ def test_preparation_runs_once_per_reused_isolate(pytester: pytest.Pytester) -> 
         def test_item(index): pass
     ''')
     result = pytester.runpytest_subprocess(
-        '--isolates=1', '--commands=3', '--backend=directories',
+        '--isolates=1', '--tests-per-shard=1', '--backend=directories',
         '--preparation=' + json.dumps([preparation]), timeout=30,
     )
     result.assert_outcomes(passed=3)

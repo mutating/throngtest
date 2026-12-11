@@ -21,7 +21,6 @@ from throngtest.runner import (
     backend_error,
     build_jobs,
     build_requests,
-    command_count,
     control_exception,
     coverage_command,
     coverage_environment_needed,
@@ -70,7 +69,7 @@ def test_relocate_paths(tmp_path: Path) -> None:
     child.mkdir()
     (child / '2').touch()
     assert relocate('--isolates=2', root, child, root) == '--isolates=2'
-    assert relocate('--commands=2', root, child, root) == '--commands=2'
+    assert relocate('--tests-per-shard=2', root, child, root) == '--tests-per-shard=2'
     preparation = '--preparation=["echo ' + 'long command ' * 100 + '"]'
     assert relocate(preparation, root, tmp_path, root) == preparation
 
@@ -139,10 +138,10 @@ def test_python_environment_restores_path_on_exception(monkeypatch: pytest.Monke
     assert os.environ['PATH'] == '/elsewhere'
 
 
-def test_worker_arguments_drop_controller_only_commands(pytester: pytest.Pytester, tmp_path: Path) -> None:
-    """Do not pass the controller-only commands option to older workers."""
+def test_worker_arguments_drop_controller_only_tests_per_shard(pytester: pytest.Pytester, tmp_path: Path) -> None:
+    """Do not pass the controller-only shard sizing option to older workers."""
     config = pytester.parseconfig('--isolates=0')
-    config.stash[ARGUMENTS] = ['--commands', '5', '--commands=6', 'test.py']
+    config.stash[ARGUMENTS] = ['--tests-per-shard', '5', '--tests-per-shard=6', 'test.py']
     assert worker_arguments(config, tmp_path, tmp_path, Path()) == ['test.py', '--rootdir', '.']
 
 
@@ -176,17 +175,8 @@ def test_worker_arguments_relocate_path_option_values(pytester: pytest.Pytester,
     assert arguments[arguments.index('-m') + 1] == 'slow'
 
 
-def test_command_count_uses_isolates_as_default() -> None:
-    """Keep the old shard count when commands is unset and honor an explicit value."""
-    settings = Settings(_sources=[])
-    settings.isolates = 3
-    assert command_count(settings) == 3
-    settings.commands = 7
-    assert command_count(settings) == 7
-
-
-def test_build_requests_describes_each_command() -> None:
-    """Create one request per command with stable indices and unique markers."""
+def test_build_requests_describes_each_shard() -> None:
+    """Create one request per shard with stable indices and unique markers."""
     requests = build_requests(['-k', 'value'], 'fingerprint', 3, 'files', Path('sub dir'), ['provider'], {'provider': 'target'}, {'provider': {'value': 1}})
     assert [request.command for request in requests] == [0, 1, 2]
     assert [request.commands for request in requests] == [3, 3, 3]
@@ -196,7 +186,7 @@ def test_build_requests_describes_each_command() -> None:
     assert all(request.coverage_agents == ['provider'] for request in requests)
 
 
-def test_build_jobs_uses_one_isolate_per_command() -> None:
+def test_build_jobs_uses_one_isolate_per_shard() -> None:
     """Keep pytest and coverage export in one pool task."""
     requests = build_requests([], None, 2, 'tests', Path(), None, None, None)
     jobs = build_jobs(requests, 'python', coverage=False)
@@ -378,14 +368,21 @@ def test_runner_returns_without_work(pytester: pytest.Pytester, collect_only: bo
 
 
 def test_runner_reports_header() -> None:
-    """Show pool size and effective command count in the session header."""
+    """Show pool size and the configured shard target in the session header."""
     settings = Settings(_sources=[])
     settings.isolates = 3
-    settings.commands = 7
+    settings.tests_per_shard = 7
     header = Runner(settings).pytest_report_header()
     assert '3 isolates' in header
-    assert '7 commands' in header
+    assert 'tests_per_shard=7' in header
     assert 'backend=directories' in header
+
+
+def test_runner_header_shows_automatic_shard_sizing() -> None:
+    """Mark the unknown pre-collection shard count as automatic."""
+    settings = Settings(_sources=[])
+    settings.isolates = 3
+    assert 'tests_per_shard=auto' in Runner(settings).pytest_report_header()
 
 
 def report_data(when: Literal['setup', 'call', 'teardown'], outcome: Literal['passed', 'failed', 'skipped'] = 'passed', nodeid: str = 'test.py::test_a') -> Dict[str, object]:
@@ -706,7 +703,7 @@ class FakeManager:
         return FakePool(self.record, self.session, self.fail_after, self.stop_after, self.cleanup_error)
 
 
-def run_session(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, record: Dict[str, object], fail_after: int = -1, stop_after: int = -1, check_fingerprints: bool = False, isolates: int = 2, commands: int = 3, python: str = '', cleanup_error: Optional[Exception] = None, invocation: Optional[Path] = None) -> None:  # noqa: PLR0913
+def run_session(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, record: Dict[str, object], fail_after: int = -1, stop_after: int = -1, check_fingerprints: bool = False, isolates: int = 2, tests_per_shard: int = 1, python: str = '', cleanup_error: Optional[Exception] = None, invocation: Optional[Path] = None) -> None:  # noqa: PLR0913
     config = pytester.parseconfigure()
     config.invocation_params = SimpleNamespace(dir=invocation or pytester.path)  # type: ignore[attr-defined, assignment]
     session = pytest.Session.from_config(config)
@@ -725,7 +722,7 @@ def run_session(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, reco
     monkeypatch.setattr('throngtest.runner.coverage_plan', lambda *_args: ([], None, None))
     settings = Settings(_sources=[])
     settings.isolates = isolates
-    settings.commands = commands
+    settings.tests_per_shard = tests_per_shard
     settings.backend = 'probe'
     settings.check_fingerprints = check_fingerprints
     if python:
@@ -733,8 +730,8 @@ def run_session(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, reco
     Runner(settings).pytest_runtestloop(session)
 
 
-def test_runner_dispatches_every_command_through_pool(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Use run_many with one task per logical command and no controller thread pool."""
+def test_runner_dispatches_every_shard_through_pool(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use run_many with one task per logical shard and no controller thread pool."""
     record: Dict[str, object] = {}
     run_session(pytester, monkeypatch, record)
     jobs = cast(List[List[str]], record['jobs'])
@@ -756,14 +753,21 @@ def test_runner_dispatches_every_command_through_pool(pytester: pytest.Pytester,
 def test_runner_handles_invocation_outside_root(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Use the project root when the invocation directory is outside it."""
     record: Dict[str, object] = {}
-    run_session(pytester, monkeypatch, record, isolates=1, commands=1, invocation=tmp_path)
+    run_session(pytester, monkeypatch, record, isolates=1, tests_per_shard=10, invocation=tmp_path)
     assert len(cast(List[List[str]], record['jobs'])) == 1
 
 
-def test_runner_limits_pool_size_to_command_count(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Do not create idle pool workers beyond the number of commands."""
+def test_runner_uses_auto_shard_count_without_a_per_shard_target(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preserve one logical shard per isolate when tests_per_shard is zero."""
     record: Dict[str, object] = {}
-    run_session(pytester, monkeypatch, record, isolates=4, commands=2)
+    run_session(pytester, monkeypatch, record, isolates=2, tests_per_shard=0)
+    assert len(cast(List[List[str]], record['jobs'])) == 2
+
+
+def test_runner_limits_pool_size_to_shard_count(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not create idle pool workers beyond the number of shards."""
+    record: Dict[str, object] = {}
+    run_session(pytester, monkeypatch, record, isolates=4, tests_per_shard=2)
     assert record['pool']['size'] == 2  # type: ignore[index]
     assert len(cast(List[List[str]], record['jobs'])) == 2
 
@@ -776,7 +780,7 @@ def test_runner_applies_python_environment_to_pool_tasks(pytester: pytest.Pytest
     executable.touch()
     monkeypatch.setenv('PATH', '/elsewhere')
     record: Dict[str, object] = {}
-    run_session(pytester, monkeypatch, record, isolates=1, commands=1, python=str(executable))
+    run_session(pytester, monkeypatch, record, isolates=1, tests_per_shard=10, python=str(executable))
     assert cast(str, record['path_at_run']).split(os.pathsep)[0] == str(scripts)
     assert os.environ['PATH'] == '/elsewhere'
 

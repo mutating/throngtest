@@ -1,4 +1,4 @@
-"""Coordinate test commands through throng's isolate pool."""
+"""Coordinate test shards through throng's isolate pool."""
 
 import os
 import shlex
@@ -23,7 +23,12 @@ from throng.errors import (
 
 from throngtest.coverage import coverage_agents
 from throngtest.coverage_transport import receive
-from throngtest.distribution import collection_difference, fingerprint, partition
+from throngtest.distribution import (
+    collection_difference,
+    fingerprint,
+    partition,
+    shard_count,
+)
 from throngtest.protocol import (
     Request,
     WorkerError,
@@ -34,7 +39,7 @@ from throngtest.settings import ARGUMENTS, Settings
 from throngtest.xdist import NESTED, NESTED_DIST
 
 VALUE_OPTIONS = frozenset((
-    '--isolates', '--commands', '--backend', '--distribution', '--python', '--exclude', '--preparation', '--packages',
+    '--isolates', '--tests-per-shard', '--backend', '--distribution', '--python', '--exclude', '--preparation', '--packages',
     '-k', '--keyword', '-m', '--marker', '-c', '--config-file', '-o', '--override-ini', '-p', '--plugin',
     '-W', '--pythonwarnings', '-n', '--numprocesses', '--dist', '--tx', '--px', '--max-worker-restart',
     '--basetemp', '--junitxml', '--junit-prefix', '--ignore', '--ignore-glob', '--deselect',
@@ -43,7 +48,7 @@ VALUE_OPTIONS = frozenset((
     '--log-file-format', '--log-file-date-format', '--cov', '--cov-report', '--cov-config',
     '--cov-fail-under', '--cov-context', '--rsyncdir',
 ))
-CONTROLLER_OPTIONS = frozenset(('--commands',))
+CONTROLLER_OPTIONS = frozenset(('--tests-per-shard',))
 PATH_VALUE_OPTIONS = frozenset(('--ignore', '--ignore-glob', '--confcutdir', '--cov', '--cov-config', '-c', '--config-file'))
 
 
@@ -191,27 +196,22 @@ def relocate_path_value(option: str, value: str, root: Path, invocation: Path, d
     return os.path.join(relative_root, suffix) if suffix else relative_root
 
 
-def command_count(settings: Settings) -> int:
-    """Return the requested number of logical test commands."""
-    return settings.commands or settings.isolates
-
-
 def build_requests(  # noqa: PLR0913
     arguments: List[str],
     fingerprint: Optional[str],
-    commands: int,
+    shards: int,
     distribution: str,
     directory: Path,
     coverage_agents: Optional[List[str]],
     coverage_targets: Optional[Dict[str, str]],
     coverage_configurations: Optional[Dict[str, Dict[str, object]]],
 ) -> List[Request]:
-    """Build one wire request per logical test command."""
+    """Build one wire request per logical test shard."""
     return [
         Request(
             arguments=arguments,
             fingerprint=fingerprint,
-            isolates=commands,
+            isolates=shards,
             distribution=distribution,
             shard=index,
             marker=f'THRONGTEST_{uuid4().hex}:',
@@ -220,7 +220,7 @@ def build_requests(  # noqa: PLR0913
             coverage_targets=coverage_targets,
             coverage_configurations=coverage_configurations,
         )
-        for index in range(commands)
+        for index in range(shards)
     ]
 
 
@@ -553,7 +553,8 @@ class Runner:
             self.collected_errors.append(report.nodeid)
 
     def pytest_report_header(self) -> str:
-        return f'throngtest: {self.settings.isolates} isolates, {command_count(self.settings)} commands, backend={self.settings.backend}, distribution={self.settings.distribution}'
+        tests_per_shard = self.settings.tests_per_shard or 'auto'
+        return f'throngtest: {self.settings.isolates} isolates, tests_per_shard={tests_per_shard}, backend={self.settings.backend}, distribution={self.settings.distribution}'
 
     @pytest.hookimpl(tryfirst=True)  # type: ignore[misc]  # pluggy's decorator exposes Any in its generic bound.
     def pytest_runtestloop(self, session: pytest.Session) -> bool:  # noqa: PLR0915
@@ -574,7 +575,8 @@ class Runner:
             directory = Path()
         arguments = worker_arguments(session.config, root, invocation, directory, snapshot_root)
         nodeids = [item.nodeid for item in session.items]
-        chunks = partition(nodeids, command_count(self.settings), self.settings.distribution)
+        count = shard_count(len(nodeids), self.settings.tests_per_shard, self.settings.isolates)
+        chunks = partition(nodeids, count, self.settings.distribution)
         scheduler = session.config.stash.get(NESTED_DIST, 'no')
         if session.config.stash.get(NESTED, False) and scheduler in ('loadfile', 'loadscope', 'loadgroup'):
             if any(len(chunk) != len({nodeids[index] for index in chunk}) for chunk in chunks):

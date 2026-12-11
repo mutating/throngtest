@@ -14,8 +14,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup('throngtest', 'Run test subsets in throng isolates')
     group.addoption('--isolates', dest='throngtest_isolates', metavar='COUNT', default=None,
                     help='Maximum isolate pool size; 0 disables distribution (default: 4)')
-    group.addoption('--commands', dest='throngtest_commands', metavar='COUNT', default=None,
-                    help='Number of test chunks; 0 uses the isolate count (default: 0)')
+    group.addoption('--tests-per-shard', dest='throngtest_tests_per_shard', metavar='COUNT', default=None,
+                    help='Target tests per logical shard; 0 uses the isolate count (default: 0)')
     for name, description in (
         ('backend', 'Throng plugin name (default: directories)'),
         ('distribution', 'Partition by tests or files (default: tests)'),

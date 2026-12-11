@@ -588,7 +588,7 @@ def test_pytest_cov_exitfirst_keeps_test_failure(pytester: pytest.Pytester) -> N
         def test_fail(): assert False
     ''')
     result = pytester.runpytest_subprocess(
-        '--isolates=1', '--commands=1', '--backend=directories', '-x',
+        '--isolates=1', '--backend=directories', '-x',
         '--cov=.', '--cov-fail-under=0', timeout=30,
     )
     assert result.ret == pytest.ExitCode.TESTS_FAILED
@@ -671,7 +671,7 @@ def test_external_process_startup_with_directories_is_remapped(pytester: pytest.
     environment['COVERAGE_FILE'] = str(pytester.path / '.coverage')
     environment['PYTHONPATH'] = os.pathsep.join(filter(None, (str(pytester.path), environment.get('PYTHONPATH'))))
     result = subprocess.run(
-        [sys.executable, '-m', 'pytest', '-q', '--isolates=2', '--commands=5', '--backend=directories'],
+        [sys.executable, '-m', 'pytest', '-q', '--isolates=2', '--tests-per-shard=1', '--backend=directories'],
         cwd=pytester.path, env=environment, text=True, capture_output=True, check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -706,7 +706,7 @@ def test_external_startup_and_pytest_cov_do_not_conflict_on_local(pytester: pyte
     environment['COVERAGE_PROCESS_START'] = str(pytester.path / 'pyproject.toml')
     environment['COVERAGE_FILE'] = str(pytester.path / '.coverage')
     result = subprocess.run(
-        [sys.executable, '-m', 'pytest', '-q', '--isolates=1', '--commands=1', '--backend=local',
+        [sys.executable, '-m', 'pytest', '-q', '--isolates=1', '--backend=local',
          '--cov=app', '--cov-branch', '--cov-fail-under=0'],
         cwd=pytester.path, env=environment, text=True, capture_output=True, check=False,
     )
@@ -735,7 +735,7 @@ def test_python_coverage_traces_subprocesses_in_worker(pytester: pytest.Pytester
     environment.pop('COVERAGE_FILE', None)
     run = subprocess.run(
         [sys.executable, '-m', 'coverage', 'run', '-m', 'pytest', '-q',
-         '--isolates=1', '--commands=1', '--backend=directories'],
+         '--isolates=1', '--backend=directories'],
         cwd=pytester.path, env=environment, text=True, capture_output=True, check=False,
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -779,7 +779,7 @@ def test_pytest_cov_combines_nested_xdist_isolates(pytester: pytest.Pytester) ->
     environment.pop('COVERAGE_PROCESS_START', None)
     environment.pop('COVERAGE_FILE', None)
     result = subprocess.run([
-        sys.executable, '-m', 'pytest', '-q', '--isolates=1', '--commands=3', '--backend=directories',
+        sys.executable, '-m', 'pytest', '-q', '--isolates=1', '--tests-per-shard=1', '--backend=directories',
         '-n', '2', '--cov=app', '--cov-branch', '--cov-fail-under=100',
     ], cwd=pytester.path, env=environment, text=True, capture_output=True, check=False)
     assert result.returncode == 0, result.stdout + result.stderr

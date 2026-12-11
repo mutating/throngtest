@@ -18,7 +18,7 @@ class PytestSource(FixedCLISource[object]):
     """Use pytest's argument discovery with skelet's typed CLI conversion."""
 
     def __init__(self, config: pytest.Config) -> None:
-        super().__init__(named_arguments=['isolates', 'commands', 'backend', 'distribution', 'python', 'exclude', 'preparation', 'packages'])
+        super().__init__(named_arguments=['isolates', 'tests_per_shard', 'backend', 'distribution', 'python', 'exclude', 'preparation', 'packages'])
         self.config = config
 
     def __getitem__(self, key: str) -> str:
@@ -42,7 +42,7 @@ def distribution(value: str) -> bool:
 
 class Settings(Storage):
     isolates: int = Field(4, validation={'isolates must be nonnegative': nonnegative})
-    commands: int = Field(0, validation={'commands must be nonnegative': nonnegative})
+    tests_per_shard: int = Field(0, validation={'tests_per_shard must be nonnegative': nonnegative})
     check_fingerprints: bool = Field(False)
     backend: str = Field('directories', validation={'backend must not be empty': nonempty})
     distribution: str = Field('tests', validation={'distribution must be tests or files': distribution})

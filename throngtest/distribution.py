@@ -39,6 +39,15 @@ def collection_difference(expected: Sequence[str], actual: Sequence[str]) -> str
     ])
 
 
+def shard_count(total: int, tests_per_shard: int, isolates: int) -> int:
+    """Return the number of shards for the collected tests."""
+    if total == 0:
+        return 0
+    if tests_per_shard == 0:
+        return isolates
+    return (total + tests_per_shard - 1) // tests_per_shard
+
+
 def partition(nodeids: Sequence[str], count: int, mode: str) -> List[List[int]]:
     if count < 1:
         raise ValueError('count must be positive')

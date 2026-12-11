@@ -200,11 +200,11 @@ def test_xdist_loadgroup_marks_and_file_distribution(pytester: pytest.Pytester, 
     assert len({path.read_text() for path in tmp_path.iterdir()}) == 1
 
 
-def test_duplicate_nodeids_split_across_commands_are_allowed(pytester: pytest.Pytester) -> None:
-    """Allow collapsing schedulers when each command has only one occurrence."""
+def test_duplicate_nodeids_split_across_shards_are_allowed(pytester: pytest.Pytester) -> None:
+    """Allow collapsing schedulers when each shard has only one occurrence."""
     test = pytester.makepyfile('def test_ok(): pass')
     result = pytester.runpytest_subprocess(
-        '--isolates=2', '--commands=2', '-n2', '--dist=loadfile', '--keep-duplicates',
+        '--isolates=2', '--tests-per-shard=1', '-n2', '--dist=loadfile', '--keep-duplicates',
         '--backend=directories', str(test), str(test), timeout=45,
     )
     result.assert_outcomes(passed=2)

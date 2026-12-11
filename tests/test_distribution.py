@@ -1,6 +1,39 @@
 import pytest
 
-from throngtest.distribution import collection_difference, fingerprint, partition
+from throngtest.distribution import (
+    collection_difference,
+    fingerprint,
+    partition,
+    shard_count,
+)
+
+
+@pytest.mark.parametrize(('total', 'tests_per_shard', 'isolates', 'expected'), [
+    (700, 10, 4, 70),
+    (707, 10, 4, 71),
+    (0, 10, 4, 0),
+    (0, 0, 4, 0),
+    (1, 10, 4, 1),
+    (10, 10, 4, 1),
+    (11, 10, 4, 2),
+    (3, 0, 4, 4),
+    (3, 0, 2, 2),
+    (3, 5, 4, 1),
+])
+def test_shard_count(total: int, tests_per_shard: int, isolates: int, expected: int) -> None:
+    """Round up positive test counts and preserve the auto isolate default."""
+    assert shard_count(total, tests_per_shard, isolates) == expected
+
+
+def test_files_distribution_keeps_an_oversized_file_together() -> None:
+    """Treat tests_per_shard as a target when whole files must stay together."""
+    nodes = [f'large.py::test_{index}' for index in range(12)] + ['small.py::test']
+    count = shard_count(len(nodes), 10, 4)
+    shards = partition(nodes, count, 'files')
+    assert count == 2
+    assert sorted(index for shard in shards for index in shard) == list(range(len(nodes)))
+    assert sorted(len(shard) for shard in shards) == [1, 12]
+    assert any(set(range(12)) <= set(shard) for shard in shards)
 
 
 @pytest.mark.parametrize('mode', ['tests', 'files'])

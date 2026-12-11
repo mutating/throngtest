@@ -14,7 +14,7 @@ def test_defaults(pytester: pytest.Pytester) -> None:
     """Use the documented defaults when no configuration source supplies values."""
     settings = read_settings(pytester.parseconfig())
     assert settings.isolates == 4
-    assert settings.commands == 0
+    assert settings.tests_per_shard == 0
     assert settings.check_fingerprints is False
     assert settings.backend == 'directories'
     assert settings.distribution == 'tests'
@@ -30,10 +30,10 @@ def test_precedence_and_fresh_environment(pytester: pytest.Pytester, monkeypatch
     Reusing the same pytest config after environment changes detects settings
     cached between reads; explicit CLI values then verify the highest priority.
     """
-    pytester.makepyprojecttoml('[tool.throngtest]\nisolates = 2\ncommands = 5\nbackend = "local"\ndistribution = "files"\nexclude = ["large/"]')
+    pytester.makepyprojecttoml('[tool.throngtest]\nisolates = 2\ntests_per_shard = 5\nbackend = "local"\ndistribution = "files"\nexclude = ["large/"]')
     config = pytester.parseconfig()
     assert read_settings(config).isolates == 2
-    assert read_settings(config).commands == 5
+    assert read_settings(config).tests_per_shard == 5
     assert read_settings(config).backend == 'local'
     assert read_settings(config).distribution == 'files'
     assert read_settings(config).exclude == ['large/']
@@ -41,18 +41,18 @@ def test_precedence_and_fresh_environment(pytester: pytest.Pytester, monkeypatch
     assert read_settings(config).isolates == 3
     monkeypatch.setenv('THRONGTEST_ISOLATES', '4')
     assert read_settings(config).isolates == 4
-    monkeypatch.setenv('THRONGTEST_COMMANDS', '6')
-    assert read_settings(config).commands == 6
-    config = pytester.parseconfig('--isolates=0', '--commands=7', '--distribution=tests', '--python=custom python', '--exclude=["custom/"]')
+    monkeypatch.setenv('THRONGTEST_TESTS_PER_SHARD', '6')
+    assert read_settings(config).tests_per_shard == 6
+    config = pytester.parseconfig('--isolates=0', '--tests-per-shard=7', '--distribution=tests', '--python=custom python', '--exclude=["custom/"]')
     settings = read_settings(config)
     assert settings.isolates == 0
-    assert settings.commands == 7
+    assert settings.tests_per_shard == 7
     assert settings.distribution == 'tests'
     assert settings.python == 'custom python'
     assert settings.exclude == ['custom/']
 
 
-@pytest.mark.parametrize(('name', 'value'), [('isolates', '-1'), ('isolates', 'nope'), ('commands', '-1'), ('commands', 'nope'), ('backend', ' '), ('distribution', 'other'), ('python', ''), ('exclude', 'oops'), ('preparation', 'oops'), ('packages', 'oops')])
+@pytest.mark.parametrize(('name', 'value'), [('isolates', '-1'), ('isolates', 'nope'), ('tests-per-shard', '-1'), ('tests-per-shard', 'nope'), ('backend', ' '), ('distribution', 'other'), ('python', ''), ('exclude', 'oops'), ('preparation', 'oops'), ('packages', 'oops')])
 def test_invalid_cli(pytester: pytest.Pytester, name: str, value: str) -> None:
     """Report invalid CLI values as plugin-specific pytest usage errors."""
     with pytest.raises(pytest.UsageError, match='throngtest:'):
@@ -60,22 +60,25 @@ def test_invalid_cli(pytester: pytest.Pytester, name: str, value: str) -> None:
 
 
 def test_isolates_cli(pytester: pytest.Pytester) -> None:
-    """Advertise --isolates in help and reject the removed --throngtest-workers option."""
+    """Advertise --isolates and reject removed shard-count options."""
     result = pytester.runpytest_subprocess('--help')
     assert result.ret == pytest.ExitCode.OK
     assert '--isolates=COUNT' in result.stdout.str()
-    assert '--commands=COUNT' in result.stdout.str()
+    assert '--tests-per-shard=COUNT' in result.stdout.str()
+    assert '--commands' not in result.stdout.str()
     assert '--throngtest-workers' not in result.stdout.str()
     with pytest.raises(pytest.UsageError, match='unrecognized arguments: --throngtest-workers=2'):
         pytester.parseconfig('--throngtest-workers=2')
+    with pytest.raises(pytest.UsageError, match='unrecognized arguments: --commands=2'):
+        pytester.parseconfig('--commands=2')
 
 
-@pytest.mark.parametrize('name', ['backend', 'distribution', 'python', 'exclude', 'preparation', 'packages', 'commands', 'check-fingerprints', 'no-check-fingerprints'])
+@pytest.mark.parametrize('name', ['backend', 'distribution', 'python', 'exclude', 'preparation', 'packages', 'tests-per-shard', 'check-fingerprints', 'no-check-fingerprints'])
 def test_unprefixed_options_replace_old_names(pytester: pytest.Pytester, name: str) -> None:
     """Expose the shorter CLI spelling and reject the removed prefixed name."""
     result = pytester.runpytest_subprocess('--help')
     assert result.ret == pytest.ExitCode.OK
-    option = f'--{name}' if name.endswith('check-fingerprints') else f'--{name}={"COUNT" if name == "commands" else name.upper()}'
+    option = f'--{name}' if name.endswith('check-fingerprints') else f'--{name}={"COUNT" if name == "tests-per-shard" else name.upper()}'
     assert option in result.stdout.str()
     assert f'--throngtest-{name}' not in result.stdout.str()
     with pytest.raises(pytest.UsageError, match='unrecognized arguments: --throngtest-'):
@@ -120,7 +123,7 @@ def test_plugin_rejects_incompatible_options(pytester: pytest.Pytester, option: 
         plugin.pytest_configure(config)
 
 
-@pytest.mark.parametrize('setting', ['isolates = "two"', 'isolates = true', 'commands = "two"', 'commands = true'])
+@pytest.mark.parametrize('setting', ['isolates = "two"', 'isolates = true', 'tests_per_shard = "two"', 'tests_per_shard = true'])
 def test_invalid_toml_type(pytester: pytest.Pytester, setting: str) -> None:
     """Reject TOML counts whose type does not match the setting."""
     pytester.makepyprojecttoml(f'[tool.throngtest]\n{setting}')

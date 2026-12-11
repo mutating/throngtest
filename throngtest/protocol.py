@@ -38,7 +38,7 @@ def decode(value: str) -> Dict[str, object]:
 @dataclass
 class Request:
     # The wire names isolates/shard predate pools. They now describe the
-    # number of logical commands and the command index, but keep their names so
+    # number of logical shards and the shard index, but keep their names so
     # controllers and isolates running different throngtest versions agree.
     arguments: List[str]
     fingerprint: Optional[str]

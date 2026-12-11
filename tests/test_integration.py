@@ -331,7 +331,7 @@ def test_enable_using_skelet_sources(pytester: pytest.Pytester, backend: str, mo
     pytester.makepyfile(test_a='def test_a(): pass', test_b='def test_b(): pass')
     result = pytester.runpytest_subprocess()
     result.assert_outcomes(passed=2)
-    result.stdout.fnmatch_lines([f'*throngtest: 2 isolates, 2 commands, backend={backend}, distribution=files*'])
+    result.stdout.fnmatch_lines([f'*throngtest: 2 isolates, tests_per_shard=auto, backend={backend}, distribution=files*'])
 
 
 @pytest.mark.parametrize('inside', [True, False])
@@ -358,7 +358,7 @@ def test_absolute_ignore_and_deselect_paths_are_relocated(pytester: pytest.Pytes
     pytester.makepyfile(test_good='def test_ok(): pass', test_bad='def test_bad(): assert False')
     bad = pytester.path / 'test_bad.py'
     value = str(bad) if option == '--ignore' else 'test_bad.py::test_bad'
-    result = run(pytester, 'directories', f'{option}={value}', '--commands=2')
+    result = run(pytester, 'directories', f'{option}={value}', '--tests-per-shard=1')
     result.assert_outcomes(passed=1)
 
 
@@ -437,7 +437,7 @@ def test_worker_only_collection_error_is_reported(pytester: pytest.Pytester) -> 
     ])
     pytester.makepyfile('def test_ok(): pass')
     result = pytester.runpytest_subprocess(
-        '--isolates=1', '--commands=1', '--backend=directories', '--continue-on-collection-errors',
+        '--isolates=1', '--tests-per-shard=1', '--backend=directories', '--continue-on-collection-errors',
         '--preparation=' + json.dumps([preparation]), timeout=30,
     )
     assert result.ret == pytest.ExitCode.TESTS_FAILED
@@ -453,7 +453,7 @@ def test_worker_collection_error_with_exitfirst_is_a_pytest_error(pytester: pyte
     ])
     pytester.makepyfile('def test_ok(): pass')
     result = pytester.runpytest_subprocess(
-        '--isolates=1', '--commands=1', '--backend=directories', '--continue-on-collection-errors', '-x',
+        '--isolates=1', '--tests-per-shard=1', '--backend=directories', '--continue-on-collection-errors', '-x',
         '--junitxml=result.xml', '--preparation=' + json.dumps([preparation]), timeout=30,
     )
     assert result.ret == pytest.ExitCode.TESTS_FAILED
@@ -533,8 +533,8 @@ def test_without_terminal_reporter(pytester: pytest.Pytester, backend: str) -> N
     assert 'output without terminal' in result.stdout.str()
 
 
-def test_failfast_does_not_execute_commands_that_never_started(pytester: pytest.Pytester, tmp_path: Path) -> None:
-    """Stop dispatching later logical commands after the controller sees a failure."""
+def test_failfast_does_not_execute_shards_that_never_started(pytester: pytest.Pytester, tmp_path: Path) -> None:
+    """Stop dispatching later logical shards after the controller sees a failure."""
     pytester.makepyfile(f'''
         from pathlib import Path
         import pytest
@@ -550,13 +550,13 @@ def test_failfast_does_not_execute_commands_that_never_started(pytester: pytest.
         def test_queued_c():
             (observer / 'queued-c').touch()
     ''')
-    result = run(pytester, 'directories', '--commands=5', '-x')
+    result = run(pytester, 'directories', '--tests-per-shard=1', '-x')
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     assert not list(tmp_path.glob('queued-*'))
 
 
 def test_failfast_does_not_start_later_batch_after_late_failure(pytester: pytest.Pytester, tmp_path: Path) -> None:
-    """Do not submit a new batch when a later command in the current batch failed."""
+    """Do not submit a new batch when a later shard in the current batch failed."""
     pytester.makepyfile(f'''
         import time
         from pathlib import Path
@@ -573,7 +573,7 @@ def test_failfast_does_not_start_later_batch_after_late_failure(pytester: pytest
                 (observer / f'started-{{index}}').touch()
                 time.sleep(0.1)
     ''')
-    result = pytester.runpytest_subprocess('--isolates=4', '--commands=8', '--backend=directories', '-x', timeout=30)
+    result = pytester.runpytest_subprocess('--isolates=4', '--tests-per-shard=1', '--backend=directories', '-x', timeout=30)
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     assert not list(tmp_path.glob('started-*'))
 
@@ -619,7 +619,7 @@ def test_early_worker_keyboard_interrupt_is_interrupted(pytester: pytest.Pyteste
                 raise KeyboardInterrupt
     ''')
     pytester.makepyfile('def test_ok(): pass')
-    result = pytester.runpytest_subprocess('--isolates=1', '--commands=1', '--backend=directories', timeout=30)
+    result = pytester.runpytest_subprocess('--isolates=1', '--tests-per-shard=1', '--backend=directories', timeout=30)
     assert result.ret == pytest.ExitCode.INTERRUPTED
 
 
