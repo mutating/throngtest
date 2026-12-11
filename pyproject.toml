@@ -14,7 +14,7 @@ requires-python = ">=3.8"
 dependencies = [
     'pytest>=7.0.0',
     'pluggy>=1.2.0',  # Transitive pytest dependency; pytest 7.0 + pluggy 1.0 failed on wrapper=True in compatibility tests.
-    'throng>=0.0.9',
+    'throng>=0.0.15',
     'skelet>=0.0.21',
     'pristan>=0.0.24',
 ]

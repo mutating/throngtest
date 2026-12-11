@@ -62,7 +62,9 @@ class PythonCoverageAgent(CoverageAgent):
             from coverage import Coverage  # noqa: PLC0415
         except ImportError:
             return False
-        return Coverage.current() is not None and not bool(cast(Optional[List[str]], config.getoption('cov_source', default=None)))
+        cov_source = cast(Optional[List[str]], config.getoption('cov_source', default=None))
+        no_cov = cast(bool, config.getoption('no_cov', default=False))
+        return Coverage.current() is not None and (not bool(cov_source) or no_cov)
 
     def configuration(self, root: Path) -> Dict[str, object]:
         from coverage import Coverage  # noqa: PLC0415
@@ -81,12 +83,8 @@ class PythonCoverageAgent(CoverageAgent):
     def start_worker(self, marker: str, configuration: Dict[str, object], root: Path) -> None:
         from coverage import Coverage  # noqa: PLC0415
         if Coverage.current() is None:
-            os.environ['COVERAGE_FILE'] = worker_data_file(marker)
+            os.environ['COVERAGE_FILE'] = str((root / worker_data_file(marker)).resolve())
             contents = cast(str, configuration.get('text', ''))
-            if contents:
-                suffix = cast(str, configuration.get('suffix', ''))
-                self.config_path = Path('.throngtest-coverage-config-' + marker.rstrip(':') + suffix)
-                self.config_path.write_text(contents)
             original_source = cast(Optional[List[str]], configuration.get('source'))
             source = original_source
             controller_root = cast(str, configuration.get('root', ''))
@@ -101,6 +99,20 @@ class PythonCoverageAgent(CoverageAgent):
                     return str(root.joinpath(*relative.parts))
 
                 source = [map_source(value) for value in original_source]
+            absolute_source = bool(original_source and any(Path(value).is_absolute() for value in original_source))
+            if contents or absolute_source:
+                if absolute_source and source is not None:
+                    contents = '[run]\nsource =\n' + ''.join(f'    {value}\n' for value in source)
+                    branch = cast(Optional[bool], configuration.get('branch'))
+                    if branch is not None:
+                        contents += f'branch = {branch}\n'
+                    contents += 'parallel = true\n'
+                    suffix = '.coveragerc'
+                else:
+                    suffix = cast(str, configuration.get('suffix', ''))
+                self.config_path = Path('.throngtest-coverage-config-' + marker.rstrip(':') + suffix)
+                self.config_path.write_text(contents)
+                os.environ['COVERAGE_PROCESS_START'] = str(self.config_path.resolve())
             self.started = Coverage(
                 config_file=str(self.config_path) if self.config_path else True,
                 source=source,
@@ -113,6 +125,7 @@ class PythonCoverageAgent(CoverageAgent):
             self.started.stop()
             self.started.save()
         if self.config_path is not None:
+            os.environ.pop('COVERAGE_PROCESS_START', None)
             self.config_path.unlink()
 
 

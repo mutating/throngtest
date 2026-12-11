@@ -16,7 +16,7 @@ from _pytest.terminal import TerminalReporter
 from throngtest.coverage import coverage_agents
 from throngtest.coverage_transport import marker_path
 from throngtest.distribution import fingerprint, partition
-from throngtest.protocol import Request, decode, encode
+from throngtest.protocol import Request, decode, encode, insert_before_separator
 from throngtest.settings import WORKER
 from throngtest.xdist import Node
 
@@ -32,6 +32,8 @@ class Worker:
         self.collection: Optional[List[str]] = None
         self.assigned: Optional[List[str]] = None
         self.warnings: List[Dict[str, object]] = []
+        self.collect_reports: List[Dict[str, object]] = []
+        self.nested_errors: List[str] = []
         self.parallel = False
         self.crashed = False
         self.names: Dict[str, str] = {}
@@ -54,6 +56,8 @@ class Worker:
     @pytest.hookimpl(optionalhook=True)  # type: ignore[misc]
     def pytest_testnodedown(self, node: Node, error: object) -> None:
         self.crashed |= error is not None
+        if error is not None:
+            self.nested_errors.append(f'xdist worker {node.gateway.id} failed: {error}\n')
         output = cast(Optional[Dict[str, object]], getattr(node, 'workeroutput', None)) or {}
         if 'throngtest_collection' in output:
             self.collection = cast(List[str], output['throngtest_collection'])
@@ -81,8 +85,8 @@ class Worker:
             self.error = 'test collection differs between the controller and the isolate'
             self.collection = nodeids
             raise pytest.UsageError(self.error)
-        shards = partition(nodeids, self.request.isolates, self.request.distribution)
-        indices = shards[self.request.shard] if self.request.shard < len(shards) else []
+        shards = partition(nodeids, self.request.commands, self.request.distribution)
+        indices = shards[self.request.command] if self.request.command < len(shards) else []
         self.assigned = [nodeids[index] for index in indices]
         session.items[:] = [session.items[index] for index in indices]
         session.testscollected = len(session.items)
@@ -100,6 +104,8 @@ class Worker:
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
         if report.failed:
             self.error += str(report.longrepr) + '\n'
+            if self.config is not None:
+                self.collect_reports.append(cast(Dict[str, object], self.config.hook.pytest_report_to_serializable(config=self.config, report=report)))
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         self.finished.append(nodeid)
@@ -115,32 +121,44 @@ class Worker:
             })
 
 
-def main(value: str) -> None:
+def main(value: str) -> None:  # noqa: PLR0915
     request = Request.unpack(value)
     root = Path.cwd().resolve()
-    os.chdir(request.directory)
+    directory = Path(request.directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    os.chdir(directory)
     agents = coverage_agents()
     selected_names = request.coverage_agents or []
+    marker = marker_path(request.marker)
+    started_ns = 0
     if selected_names:
-        marker_path(request.marker).touch()
+        marker.touch()
+        started_ns = marker.stat().st_mtime_ns
     for name in selected_names:
         agents[name].start_worker(request.marker, (request.coverage_configurations or {}).get(name, {}), root)
     if selected_names:
         data_files: Dict[str, str] = {name: agents[name].data_file() for name in selected_names}
-        marker_path(request.marker).write_text(json.dumps(data_files))
+        marker.write_text(json.dumps(data_files))
+        os.utime(marker, ns=(started_ns, started_ns))
     # Effective arguments already include ini addopts and PYTEST_ADDOPTS.
     os.environ.pop('PYTEST_ADDOPTS', None)
     with TemporaryDirectory(prefix='throngtest-pytest-') as basetemp:
         worker = Worker(request, basetemp)
         try:
-            agent_arguments = [argument for name in selected_names for argument in agents[name].pytest_arguments()]
-            status = pytest.main([*request.arguments, *agent_arguments, '-o', 'addopts='], plugins=[worker])
-        finally:
-            for name in selected_names:
-                agents[name].stop_worker()
+            try:
+                agent_arguments = [argument for name in selected_names for argument in agents[name].pytest_arguments()]
+                arguments = insert_before_separator(request.arguments, [*agent_arguments, '-o', 'addopts='])
+                status = pytest.main(arguments, plugins=[worker])
+            finally:
+                for name in selected_names:
+                    agents[name].stop_worker()
+        except KeyboardInterrupt:
+            status = pytest.ExitCode.INTERRUPTED
+            worker.error += 'KeyboardInterrupt\n'
         if status == pytest.ExitCode.NO_TESTS_COLLECTED and worker.assigned == []:
             status = pytest.ExitCode.OK
-        if worker.parallel and worker.error and not worker.reports:
+        continue_on_errors = bool(worker.config is not None and cast(bool, worker.config.getoption('continue_on_collection_errors', default=False)))
+        if worker.parallel and worker.error and not worker.reports and not continue_on_errors:
             status = pytest.ExitCode.INTERRUPTED
         if worker.collection is not None:
             status = pytest.ExitCode.USAGE_ERROR
@@ -149,8 +167,9 @@ def main(value: str) -> None:
                 nodeid = cast(str, report['nodeid'])
                 report['nodeid'] = worker.names.get(nodeid, nodeid)
             worker.finished = [worker.names.get(nodeid, nodeid) for nodeid in worker.finished]
-            outcomes = [report['outcome'] for report in worker.reports]
-            if status == pytest.ExitCode.INTERRUPTED and worker.config is not None and cast(int, worker.config.getoption('maxfail')) and 'failed' in outcomes:
+            real_failure = any(report.get('when') in ('setup', 'call', 'teardown') and report.get('outcome') == 'failed' for report in worker.reports)
+            keyboard_interrupt = any('keyboard' in message.lower() for message in worker.nested_errors) or any(report.get('when') == '???' and 'KeyboardInterrupt' in repr(report) for report in worker.reports)
+            if (continue_on_errors and (worker.error or worker.collect_reports)) or (status == pytest.ExitCode.INTERRUPTED and real_failure and not keyboard_interrupt and worker.config is not None and cast(int, worker.config.getoption('maxfail'))):
                 status = pytest.ExitCode.TESTS_FAILED
         response: Dict[str, object] = {
             'version': 1,
@@ -165,6 +184,10 @@ def main(value: str) -> None:
         }
         if worker.collection is not None:
             response['collection'] = worker.collection
+        if worker.collect_reports:
+            response['collect_reports'] = worker.collect_reports
+        if worker.nested_errors:
+            response['nested_errors'] = worker.nested_errors
         # A leading newline also handles tests that print without a newline.
         sys.stdout.write('\n' + request.marker + encode(response) + '\n')
         sys.stdout.flush()

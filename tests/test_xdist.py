@@ -23,7 +23,7 @@ def test_nested_workers_execute_only_their_shard(pytester: pytest.Pytester, back
         from pathlib import Path
         from uuid import uuid4
         from throng.extensions.local.isolate import LocalIsolate
-        from throng.extensions.temporary_directory.isolate import TemporaryDirectoryIsolate
+        from throng.extensions.directories.isolate import DirectoriesIsolate
         def observe(cls):
             original = cls.run
             def traced(self, command, *args, **kwargs):
@@ -31,7 +31,7 @@ def test_nested_workers_execute_only_their_shard(pytester: pytest.Pytester, back
                 return original(self, command, *args, **kwargs)
             cls.run = traced
         observe(LocalIsolate)
-        observe(TemporaryDirectoryIsolate)
+        observe(DirectoriesIsolate)
     ''')
     source = f'''
         import json, os
@@ -61,7 +61,7 @@ def test_nested_workers_execute_only_their_shard(pytester: pytest.Pytester, back
     assert len([path for path in tmp_path.glob('dispatch-*') if 'throngtest.coverage_transport import export' not in path.read_text()]) == 8  # Two installations, one preparation, and one pytest command per isolate.
     for shard in (0, 1):
         assert {record['worker'] for record in records if record['shard'] == shard} == {'gw0', 'gw1'}
-    if backend == 'temporary_directory':
+    if backend == 'directories':
         directories = {record['cwd'] for record in records}
         assert len(directories) == 2
         assert all(not Path(directory).exists() for directory in directories)
@@ -200,6 +200,61 @@ def test_xdist_loadgroup_marks_and_file_distribution(pytester: pytest.Pytester, 
     assert len({path.read_text() for path in tmp_path.iterdir()}) == 1
 
 
+def test_duplicate_nodeids_split_across_commands_are_allowed(pytester: pytest.Pytester) -> None:
+    """Allow collapsing schedulers when each command has only one occurrence."""
+    test = pytester.makepyfile('def test_ok(): pass')
+    result = pytester.runpytest_subprocess(
+        '--isolates=2', '--commands=2', '-n2', '--dist=loadfile', '--keep-duplicates',
+        '--backend=directories', str(test), str(test), timeout=45,
+    )
+    result.assert_outcomes(passed=2)
+
+
+def test_nested_continue_on_collection_errors_keeps_exit_one(pytester: pytest.Pytester) -> None:
+    """Preserve collection-error status when nested xdist has no test reports."""
+    pytester.makepyfile('def test_ok(): pass')
+    preparation = shlex.join([
+        sys.executable, '-c',
+        "from pathlib import Path; Path('test_generated.py').write_text('raise RuntimeError(\"nested collection\")')",
+    ])
+    result = pytester.runpytest_subprocess(
+        '--isolates=1', '-n2', '--continue-on-collection-errors', '--backend=directories',
+        '--preparation=' + json.dumps([preparation]), timeout=45,
+    )
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    assert 'ERROR collecting' in result.stdout.str()
+
+
+def test_nested_keyboard_interrupt_with_exitfirst_stays_interrupted(pytester: pytest.Pytester, backend: str) -> None:
+    """Do not turn a nested xdist KeyboardInterrupt into a test failure."""
+    pytester.makepyfile('def test_interrupt(): raise KeyboardInterrupt')
+    result = pytester.runpytest_subprocess('--isolates=1', '-n1', '-x', f'--backend={backend}', timeout=45)
+    assert result.ret == pytest.ExitCode.INTERRUPTED
+
+
+def test_duplicate_nodeids_with_collapsing_scheduler_are_rejected(pytester: pytest.Pytester) -> None:
+    """Reject duplicate IDs when the selected xdist scheduler cannot preserve them."""
+    test = pytester.makepyfile('def test_ok(): pass')
+    result = pytester.runpytest_subprocess(
+        '--isolates=1', '-n2', '--dist=loadfile', '--keep-duplicates', '--backend=directories',
+        str(test), str(test), timeout=45,
+    )
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert 'keep-duplicates' in result.stdout.str() + result.stderr.str()
+
+
+def test_nested_keyboard_interrupt_after_failure_stays_interrupted(pytester: pytest.Pytester) -> None:
+    """Do not let an earlier failure turn a later KeyboardInterrupt into exit 1."""
+    pytester.makepyfile('''
+        def test_fail(): assert False
+        def test_interrupt(): raise KeyboardInterrupt
+    ''')
+    result = pytester.runpytest_subprocess(
+        '--isolates=1', '--backend=directories', '-n1', '--maxfail=2', timeout=45,
+    )
+    assert result.ret == pytest.ExitCode.INTERRUPTED
+
+
 def test_nested_failfast(pytester: pytest.Pytester, backend: str) -> None:
     """Accept early xdist termination under -x without treating unfinished work as corruption.
 
@@ -215,6 +270,47 @@ def test_nested_failfast(pytester: pytest.Pytester, backend: str) -> None:
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     assert 1 <= result.parseoutcomes()['failed'] <= 2
     assert 'exactly once' not in result.stdout.str()
+
+
+def test_restarted_xdist_worker_does_not_fail_successful_run(pytester: pytest.Pytester, tmp_path: Path) -> None:
+    """Treat a recovered xdist collection crash as diagnostics, not a test failure."""
+    pytester.makeconftest(f'''
+        import os
+        flag = {str(tmp_path / 'crashed')!r}
+        def pytest_collection_modifyitems(config, items):
+            if hasattr(config, 'workerinput'):
+                try:
+                    fd = os.open(flag, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                except FileExistsError:
+                    return
+                os.close(fd)
+                os._exit(17)
+    ''')
+    for index in range(4):
+        pytester.makepyfile(**{f'test_{index}': f'def test_ok_{index}(): pass'})
+    result = pytester.runpytest_subprocess(
+        '--isolates=1', '-n2', '--max-worker-restart=1', '--backend=directories', timeout=45,
+    )
+    result.assert_outcomes(passed=4)
+
+
+def test_nested_crash_and_failure_with_exitfirst_keep_reports(pytester: pytest.Pytester, backend: str) -> None:
+    """Keep crash and normal failure reports when a restarted worker hits -x."""
+    pytester.makepyfile('''
+        import os
+        def test_crash(): os._exit(17)
+        def test_fail(): assert False
+    ''')
+    result = pytester.runpytest_subprocess(
+        '--isolates=1', '-n1', '--max-worker-restart=1', '-x', f'--backend={backend}',
+        '--junitxml=result.xml', timeout=45,
+    )
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    result.assert_outcomes(failed=2)
+    xml = ElementTree.parse(pytester.path / 'result.xml')
+    assert len(xml.findall('.//testcase')) == 2
+    assert len(xml.findall('.//error')) == 1
+    assert len(xml.findall('.//failure')) == 1
 
 
 @pytest.mark.parametrize('restart', ['0', '1'])
@@ -359,7 +455,8 @@ def test_preparation_failure_prevents_xdist_start(pytester: pytest.Pytester, tmp
     commands = [shlex.join([sys.executable, '-c', 'raise SystemExit(7)'])]
     result = pytester.runpytest_subprocess('--isolates=2', '-n2', '--preparation=' + json.dumps(commands), timeout=45)
     assert result.ret == pytest.ExitCode.INTERNAL_ERROR
-    assert 'preparation command 1 failed with exit code 7' in result.stdout.str()
+    assert 'preparing isolate failed' in result.stdout.str()
+    assert 'command return code: 7' in result.stdout.str()
     assert not (tmp_path / 'started').exists()
 
 

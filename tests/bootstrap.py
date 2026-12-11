@@ -6,8 +6,8 @@ import pytest
 from cantok import AbstractToken, DefaultToken
 from throng import AbstractIsolate
 from throng.abstracts.results import RunResultProtocol, SimpleRunResult
+from throng.extensions.directories.isolate import DirectoriesIsolate
 from throng.extensions.local.isolate import LocalIsolate
-from throng.extensions.temporary_directory.isolate import TemporaryDirectoryIsolate
 
 
 def installed_runtime(original: Callable[..., RunResultProtocol]) -> Callable[..., RunResultProtocol]:
@@ -23,5 +23,5 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
     # Patch before generated conftests add their own tracing and failure hooks.
     patch = pytest.MonkeyPatch()
     early_config.add_cleanup(patch.undo)
-    for isolate in (LocalIsolate, TemporaryDirectoryIsolate):
+    for isolate in (LocalIsolate, DirectoriesIsolate):
         patch.setattr(isolate, '_run', installed_runtime(isolate._run))

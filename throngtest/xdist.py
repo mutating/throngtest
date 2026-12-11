@@ -9,6 +9,7 @@ from throngtest.distribution import fingerprint, partition
 from throngtest.protocol import Request, encode
 
 NESTED = pytest.StashKey[bool]()
+NESTED_DIST = pytest.StashKey[str]()
 
 
 class Gateway(Protocol):
@@ -27,6 +28,7 @@ def suspend(config: pytest.Config) -> None:
         raise pytest.UsageError('throngtest: --looponfail cannot run inside isolates')
     processes = cast(object, config.getoption('numprocesses', default=None))
     mode = cast(str, config.getoption('dist', default='no'))
+    config.stash[NESTED_DIST] = mode
     targets = cast(Optional[List[str]], config.getoption('tx', default=None)) or []
     active = bool(processes) or (processes is None and bool(targets) and (mode != 'no' or cast(bool, config.getoption('distload', default=False))))
     config.stash[NESTED] = active
@@ -73,8 +75,8 @@ class Shard:
             output = cast(Dict[str, object], getattr(session.config, 'workeroutput', None))
             output['throngtest_collection'] = nodeids
             raise pytest.UsageError('test collection differs between the controller and the isolate')
-        shards = partition(nodeids, self.request.isolates, self.request.distribution)
-        indices = shards[self.request.shard] if self.request.shard < len(shards) else []
+        shards = partition(nodeids, self.request.commands, self.request.distribution)
+        indices = shards[self.request.command] if self.request.command < len(shards) else []
         assigned = [nodeids[index] for index in indices]
         session.items[:] = [session.items[index] for index in indices]
         session.testscollected = len(session.items)

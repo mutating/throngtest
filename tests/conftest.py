@@ -20,7 +20,7 @@ def stub_pip(monkeypatch: pytest.MonkeyPatch, bootstrap_plugin: Path) -> str:
     """Stub repeated bootstrap commands; return plugins for real-pip checks."""
     plugins = os.environ.get('PYTEST_PLUGINS', '')
     monkeypatch.setenv('PYTEST_PLUGINS', ','.join(filter(None, (plugins, '_throngtest_bootstrap'))))
-    monkeypatch.setenv('PYTHONPATH', str(bootstrap_plugin) + os.pathsep + os.environ.get('PYTHONPATH', ''))
+    monkeypatch.setenv('PYTHONPATH', os.pathsep.join(filter(None, (str(bootstrap_plugin), os.environ.get('PYTHONPATH')))))
     monkeypatch.syspath_prepend(bootstrap_plugin)
     return plugins
 
@@ -44,6 +44,6 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv('COVERAGE_FILE', str(Path(__file__).resolve().parents[1] / '.coverage'))
 
 
-@pytest.fixture(params=['local', 'temporary_directory'])
+@pytest.fixture(params=['local', 'directories'])
 def backend(request: pytest.FixtureRequest) -> str:
     return str(request.param)

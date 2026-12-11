@@ -13,9 +13,11 @@ from throngtest.xdist import Shard, suspend
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup('throngtest', 'Run test subsets in throng isolates')
     group.addoption('--isolates', dest='throngtest_isolates', metavar='COUNT', default=None,
-                    help='Maximum isolate count; 0 disables distribution (default: 4)')
+                    help='Maximum isolate pool size; 0 disables distribution (default: 4)')
+    group.addoption('--commands', dest='throngtest_commands', metavar='COUNT', default=None,
+                    help='Number of test chunks; 0 uses the isolate count (default: 0)')
     for name, description in (
-        ('backend', 'Throng plugin name (default: temporary_directory)'),
+        ('backend', 'Throng plugin name (default: directories)'),
         ('distribution', 'Partition by tests or files (default: tests)'),
         ('python', 'Python executable available inside the isolate'),
         ('exclude', 'JSON list of patterns excluded from the isolate snapshot'),
@@ -50,6 +52,8 @@ def pytest_configure(config: pytest.Config) -> None:
         return
     settings = read_settings(config)
     if settings.isolates:
+        if any(cast(bool, config.getoption(name, default=False)) for name in ('setupplan', 'setuponly')):
+            return
         if cast(bool, config.getoption('usepdb')):
             raise pytest.UsageError('throngtest cannot be combined with --pdb')
         if any(cast(object, config.getoption(name, default=False)) for name in ('lf', 'failedfirst', 'newfirst', 'stepwise')):

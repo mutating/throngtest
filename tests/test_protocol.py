@@ -10,6 +10,8 @@ from throngtest.protocol import Request, WorkerError, decode, encode, read_respo
 def test_round_trip_and_unrelated_stdout(fingerprint: Optional[str]) -> None:
     """Round-trip requests and extract Unicode responses from unrelated process output."""
     request = Request(['-k', 'русский "test"'], fingerprint, 3, 'files', 1, 'unique:', '.')
+    assert request.commands == 3
+    assert request.command == 1
     assert Request.unpack(request.pack()) == request
     response = {'version': 1, 'reports': [], 'message': '🌏'}
     output = 'unrelated\nunique:' + encode(response) + '\nmore unrelated output\n'

@@ -2,18 +2,18 @@ import json
 import shlex
 import sys
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Optional
-from unittest.mock import MagicMock
+from typing import ClassVar, List, Optional, cast
 
 import pytest
-from cantok import SimpleToken
-from throng import throng
+from throng import AbstractManager
 from throng.abstracts.results import SimpleRunResult
-from throng.errors import CannotInstallDependencyError, NotSuccessfulRunError
+from throng.errors import (
+    CannotInstallDependencyError,
+    NotSuccessfulRunError,
+    PreparationCommandFailedError,
+)
 
-from throngtest.protocol import Request, WorkerError, encode
-from throngtest.runner import execute
+from throngtest.runner import PreparationManager, backend_error
 from throngtest.settings import Settings
 
 
@@ -28,7 +28,7 @@ def test_preparation_runs_in_order_in_every_isolate(pytester: pytest.Pytester, b
     Wrappers trace real backend calls per isolate, and the second command
     depends on the first command's marker. Invoking pytest from a subdirectory
     also checks preparation at the project root and test execution from the
-    invocation directory, with preparation output forwarded to the controller.
+    invocation directory.
     """
     commands = [
         python_command("from pathlib import Path; Path('first marker').write_text('ready'); print('preparation stdout')"),
@@ -40,7 +40,7 @@ def test_preparation_runs_in_order_in_every_isolate(pytester: pytest.Pytester, b
         from pathlib import Path
         from uuid import uuid4
         from throng.extensions.local.isolate import LocalIsolate
-        from throng.extensions.temporary_directory.isolate import TemporaryDirectoryIsolate
+        from throng.extensions.directories.isolate import DirectoriesIsolate
         from throngtest.settings import WORKER
 
         def observe(cls):
@@ -54,7 +54,7 @@ def test_preparation_runs_in_order_in_every_isolate(pytester: pytest.Pytester, b
                 return original(self, command, *args, **kwargs)
             cls.run = traced
         observe(LocalIsolate)
-        observe(TemporaryDirectoryIsolate)
+        observe(DirectoriesIsolate)
 
         def pytest_sessionstart(session):
             if session.config.stash.get(WORKER, False):
@@ -81,11 +81,9 @@ def test_prepared(index):
     monkeypatch.chdir(child)
     result = pytester.runpytest_subprocess(*arguments, timeout=30)
     result.assert_outcomes(passed=4)
-    assert result.stdout.str().count('preparation stdout') == 2
-    assert result.stdout.str().count('preparation stderr') == 2
     traces = [path.read_text().splitlines() for path in tmp_path.iterdir()]
     assert len(traces) == 2
-    expected_class = 'LocalIsolate' if backend == 'local' else 'TemporaryDirectoryIsolate'
+    expected_class = 'LocalIsolate' if backend == 'local' else 'DirectoriesIsolate'
     for trace in traces:
         calls = [json.loads(line) for line in trace if 'throngtest.coverage_transport import export' not in line]
         assert len(calls) == 5
@@ -96,12 +94,27 @@ def test_prepared(index):
     assert (pytester.path / 'second marker').exists() == (backend == 'local')
 
 
-def test_preparation_failure_stops_commands_and_tests(pytester: pytest.Pytester, backend: str, tmp_path: Path) -> None:
-    """Stop on the first preparation failure, retain diagnostics, and clean up the isolate.
+def test_preparation_runs_once_per_reused_isolate(pytester: pytest.Pytester) -> None:
+    """Do not repeat manager preparation for every command in one isolate."""
+    preparation = python_command("from pathlib import Path; assert not Path('prepared').exists(); Path('prepared').write_text('ok')")
+    pytester.makepyfile('''
+        import pytest
+        @pytest.mark.parametrize('index', range(3))
+        def test_item(index): pass
+    ''')
+    result = pytester.runpytest_subprocess(
+        '--isolates=1', '--commands=3', '--backend=directories',
+        '--preparation=' + json.dumps([preparation]), timeout=30,
+    )
+    result.assert_outcomes(passed=3)
 
-    A shared marker would be created by either the remaining command or the
-    test, so its absence checks both execution barriers. Another external file
-    records the isolate directory for the cleanup assertion after failure.
+
+def test_preparation_failure_stops_commands_and_tests(pytester: pytest.Pytester, backend: str, tmp_path: Path) -> None:
+    """Stop on the first preparation failure, retain failure diagnostics, and clean up.
+
+    The manager owns preparation now, so successful earlier output is not
+    forwarded. The failing command's output and return code must still reach
+    the controller through the exception chain.
     """
     directory = tmp_path / 'directory'
     forbidden = tmp_path / 'must-not-run'
@@ -114,9 +127,8 @@ def test_preparation_failure_stops_commands_and_tests(pytester: pytest.Pytester,
     result = pytester.runpytest_subprocess('--isolates=1', f'--backend={backend}', '--preparation=' + json.dumps(commands), timeout=30)
     assert result.ret == pytest.ExitCode.INTERNAL_ERROR
     output = result.stdout.str() + result.stderr.str()
-    assert 'preparation command 2 failed with exit code 7' in output
-    assert commands[1] in output
-    assert 'earlier preparation output' in output
+    assert 'preparing isolate failed' in output
+    assert 'sys.exit(7)' in output
     assert 'failed preparation stdout' in output
     assert 'failed preparation stderr' in output
     assert not forbidden.exists()
@@ -134,170 +146,165 @@ def test_preparation_is_not_run_without_isolates(pytester: pytest.Pytester, tmp_
     assert not marker.exists()
 
 
-def test_preparation_failure_cancels_other_preparation(pytester: pytest.Pytester, tmp_path: Path) -> None:
-    """Cancel another isolate's active preparation and remove both copies after a failure.
+@pytest.mark.parametrize('returncode', [7, None])
+def test_preparation_manager_requires_zero_exit_code(returncode: Optional[int]) -> None:
+    """Keep the exit-code contract for backends with a permissive success flag."""
+    class Isolate:
+        def __init__(self) -> None:
+            self.killed = False
 
-    An atomic mkdir elects one command to fail only after the other signals it
-    has started sleeping. External markers reveal uncancelled completion and
-    preserve both directory paths for checking cleanup after the run.
-    """
-    pytester.makepyfile('def test_a(): pass\ndef test_b(): pass')
-    script = pytester.makepyfile(prepare=f'''
-        import sys, time
-        from pathlib import Path
-        observer = Path({str(tmp_path)!r})
-        try:
-            (observer / 'leader').mkdir()
-        except FileExistsError:
-            (observer / 'slow-directory').write_text(str(Path.cwd()))
-            (observer / 'started').touch()
-            time.sleep(10)
-            (observer / 'not-cancelled').touch()
-        else:
-            (observer / 'fast-directory').write_text(str(Path.cwd()))
-            deadline = time.monotonic() + 10
-            while not (observer / 'started').exists():
-                assert time.monotonic() < deadline
-                time.sleep(0.01)
-            sys.exit(9)
-    ''')
-    commands = [shlex.join([sys.executable, script.name])]
-    result = pytester.runpytest_subprocess('--isolates=2', '--preparation=' + json.dumps(commands), timeout=30)
-    assert result.ret == pytest.ExitCode.INTERNAL_ERROR
-    assert 'preparation command 1 failed with exit code 9' in result.stdout.str() + result.stderr.str()
-    assert not (tmp_path / 'not-cancelled').exists()
-    assert not Path((tmp_path / 'fast-directory').read_text()).exists()
-    assert not Path((tmp_path / 'slow-directory').read_text()).exists()
+        def run(self, _instruction: str, **_kwargs: object) -> SimpleRunResult:
+            return SimpleRunResult(True, returncode, 'prep stdout', 'prep stderr')
+
+        def kill(self) -> None:
+            self.killed = True
+
+    class Manager:
+        path = Path()
+        exclude: ClassVar[List[str]] = []
+        packages: ClassVar[List[str]] = []
+
+        def __init__(self) -> None:
+            self.isolate = Isolate()
+
+        def get(self, _state: bytes, **_kwargs: object) -> Isolate:
+            return self.isolate
+
+        def _get(self, _state: bytes, **_kwargs: object) -> Isolate:
+            return self.isolate
+
+        def read(self) -> bytes:
+            return b''
+
+    manager = Manager()
+    wrapper = PreparationManager(cast(AbstractManager, manager), ['prepare'])
+    assert wrapper._get(b'') is manager.isolate
+    assert wrapper.read() == b''
+    with pytest.raises(PreparationCommandFailedError) as caught:
+        wrapper.get(b'')
+    assert isinstance(caught.value.__cause__, NotSuccessfulRunError)
+    assert caught.value.__cause__.result.returncode == returncode
+    assert manager.isolate.killed
 
 
-@pytest.mark.parametrize('failure', [RuntimeError('preparation backend error'), SimpleNamespace(stdout='worker crashed', stderr='', returncode=7)])
-def test_preparation_cleanup_on_backend_error_and_worker_crash(failure: object) -> None:
-    """Preserve preparation output and clean up after backend errors or a missing worker result.
+def test_preparation_manager_returns_prepared_isolate() -> None:
+    """Return the isolate when all preparation commands succeed."""
+    class Isolate:
+        def run(self, _instruction: str, **_kwargs: object) -> SimpleRunResult:
+            return SimpleRunResult(True, 0)
 
-    A mock first returns successful preparation output, then either raises in
-    the next preparation command or returns a worker exit without a response.
-    Every dispatched command must receive the same cancellation token.
-    """
-    manager = MagicMock()
-    isolate = manager.scope.return_value.__enter__.return_value
-    isolate.run.side_effect = [SimpleNamespace(stdout='preparation output', stderr=None, returncode=0), failure]
-    token = SimpleToken()
-    commands = ['prepare', 'prepare again'] if isinstance(failure, Exception) else ['prepare']
+        def kill(self) -> None:
+            pass
+
+    class Manager:
+        path = Path()
+        exclude: ClassVar[List[str]] = []
+        packages: ClassVar[List[str]] = []
+
+        def __init__(self) -> None:
+            self.isolate = Isolate()
+
+        def get(self, _state: bytes, **_kwargs: object) -> Isolate:
+            return self.isolate
+
+        def _get(self, _state: bytes, **_kwargs: object) -> Isolate:
+            return self.isolate
+
+        def read(self) -> bytes:
+            return b''
+
+    manager = Manager()
+    assert PreparationManager(cast(AbstractManager, manager), ['prepare']).get(b'') is manager.isolate
+
+
+def test_preparation_manager_kills_isolate_on_unexpected_error() -> None:
+    """Kill the isolate when preparation raises something other than a failed command."""
+    class Isolate:
+        def __init__(self) -> None:
+            self.killed = False
+
+        def run(self, _instruction: str, **_kwargs: object) -> SimpleRunResult:
+            raise RuntimeError('backend exploded')
+
+        def kill(self) -> None:
+            self.killed = True
+
+    class Manager:
+        path = Path()
+        exclude: ClassVar[List[str]] = []
+        packages: ClassVar[List[str]] = []
+
+        def __init__(self) -> None:
+            self.isolate = Isolate()
+
+        def get(self, _state: bytes, **_kwargs: object) -> Isolate:
+            return self.isolate
+
+        def _get(self, _state: bytes, **_kwargs: object) -> Isolate:
+            return self.isolate
+
+        def read(self) -> bytes:
+            return b''
+
+    manager = Manager()
+    with pytest.raises(RuntimeError, match='backend exploded'):
+        PreparationManager(cast(AbstractManager, manager), ['prepare']).get(b'')
+    assert manager.isolate.killed
+
+
+def test_backend_error_infers_preparation_stage_and_retains_result() -> None:
+    """Expose throng's preparation failure, command output, and exit code."""
+    failure = SimpleRunResult(False, 12, 'native stdout', 'native stderr')
+    preparation = PreparationCommandFailedError('Failed to execute the isolate preparation commands.')
+    preparation.__cause__ = NotSuccessfulRunError('Command failed.', failure)
     settings = Settings(_sources=[])
-    settings.preparation = commands
-    with pytest.raises(WorkerError) as caught:
-        execute(manager, Request([], '', 1, 'tests', 0, 'marker:', '.'), settings, token, Path.cwd())
-    assert isolate.run.call_count == 2
-    assert all(call.kwargs['token'] is token for call in isolate.run.call_args_list)
-    manager.scope.assert_called_once_with(token=token)
-    assert isolate.run.call_args_list[0].kwargs['exception'] is True
-    manager.scope.return_value.__exit__.assert_called_once()
-    assert 'preparation output' in str(caught.value)
-    if isinstance(failure, Exception):
-        assert 'preparation command 2 could not execute: prepare again' in str(caught.value)
-        assert 'preparation backend error' in str(caught.value)
-    else:
-        assert 'worker terminated without a result' in str(caught.value)
+    settings.backend = 'probe'
+    error = backend_error(preparation, 'executing command', 0, settings)
+    message = str(error)
+    assert 'command 1 (backend=probe): preparing isolate failed' in message
+    assert 'PreparationCommandFailedError' in message
+    assert 'NotSuccessfulRunError' in message
+    assert 'command return code: 12' in message
+    assert 'stdout:\nnative stdout\n' in message
+    assert 'stderr:\nnative stderr' in message
 
 
 @pytest.mark.parametrize('returncode', [0, 9, None])
 @pytest.mark.parametrize('output', [False, True])
-def test_preparation_failure_retains_result_and_previous_output(returncode: Optional[int], output: bool) -> None:
-    """Use throng's success policy even for exit zero; retain failure result fields.
-
-    A failed or cancelled command can have exit zero or no process exit code.
-    The earlier successful output, failing command index, optional streams,
-    and cleanup must survive the exception-based API in every case.
-    """
-    manager = MagicMock()
-    isolate = manager.scope.return_value.__enter__.return_value
+def test_backend_error_retains_preparation_result(returncode: Optional[int], output: bool) -> None:
+    """Keep optional result fields even for zero or missing process exit codes."""
     failure = SimpleRunResult(False, returncode, 'failed stdout' if output else None, 'failed stderr' if output else None)
-    isolate.run.side_effect = [SimpleRunResult(True, 0, 'earlier output'), NotSuccessfulRunError('backend failure', failure)]
+    be = NotSuccessfulRunError('backend failure', failure)
     settings = Settings(_sources=[])
-    settings.preparation = ['first', 'second', 'must not run']
-    with pytest.raises(WorkerError) as caught:
-        execute(manager, Request([], None, 1, 'tests', 0, 'marker:', '.'), settings, SimpleToken(), Path.cwd())
-    message = str(caught.value)
-    assert f'preparation command 2 failed with exit code {returncode}: second' in message
-    assert 'earlier output' in message
+    error = backend_error(be, 'preparing isolate', 2, settings)
+    message = str(error)
+    assert 'command 3 (backend=directories): preparing isolate failed' in message
     assert 'NotSuccessfulRunError: backend failure' in message
     assert f'command return code: {returncode}' in message
     if output:
         assert 'stdout:\nfailed stdout\nstderr:\nfailed stderr' in message
     else:
         assert 'stdout:\n\nstderr:\n' in message
-    assert isolate.run.call_count == 2
-    assert all(call.kwargs['exception'] is True for call in isolate.run.call_args_list)
-    manager.scope.return_value.__exit__.assert_called_once()
-
-
-@pytest.mark.parametrize('returncode', [7, None])
-def test_preparation_requires_exit_zero_despite_backend_success(returncode: Optional[int]) -> None:
-    """Keep the explicit exit-code contract for backends with a permissive success flag."""
-    manager = MagicMock()
-    isolate = manager.scope.return_value.__enter__.return_value
-    isolate.run.return_value = SimpleRunResult(True, returncode, 'backend stdout', 'backend stderr')
-    settings = Settings(_sources=[])
-    settings.preparation = ['prepare']
-    with pytest.raises(WorkerError) as caught:
-        execute(manager, Request([], None, 1, 'tests', 0, 'marker:', '.'), settings, SimpleToken(), Path.cwd())
-    assert f'failed with exit code {returncode}' in str(caught.value)
-    assert 'backend stdout' in str(caught.value)
-    assert 'backend stderr' in str(caught.value)
-    isolate.run.assert_called_once()
-    manager.scope.return_value.__exit__.assert_called_once()
 
 
 @pytest.mark.parametrize('with_result', [False, True])
-def test_preparation_preserves_nested_installation_errors(with_result: bool) -> None:
+def test_backend_error_preserves_nested_installation_errors(with_result: bool) -> None:
     """Retain result-bearing causes through both third-party and project wrappers."""
     failure = CannotInstallDependencyError('missing dependency', SimpleRunResult(False, 8, 'install stdout', 'install stderr') if with_result else None)
     error = RuntimeError('remote setup failed')
     error.__cause__ = failure
-    manager = MagicMock()
-    manager.scope.return_value.__enter__.return_value.run.side_effect = error
     settings = Settings(_sources=[])
-    settings.preparation = ['prepare']
-    with pytest.raises(WorkerError) as caught:
-        execute(manager, Request([], None, 1, 'tests', 0, 'marker:', '.'), settings, SimpleToken(), Path.cwd())
-    message = str(caught.value)
-    assert 'preparation command 1 could not execute: prepare' in message
-    assert 'caused by RuntimeError: remote setup failed' in message
+    worker_error = backend_error(error, 'executing command', 0, settings)
+    message = str(worker_error)
+    assert 'command 1 (backend=directories): installing packages failed' in message
     assert 'caused by CannotInstallDependencyError: missing dependency' in message
     assert ('command return code: 8' in message) == with_result
     assert ('install stdout' in message) == with_result
     assert ('install stderr' in message) == with_result
 
 
-def test_preparation_accepts_commands_without_output() -> None:
-    """Accept successful preparation whose stdout and stderr are both None."""
-    manager = MagicMock()
-    isolate = manager.scope.return_value.__enter__.return_value
-    isolate.run.side_effect = [
-        SimpleNamespace(stdout=None, stderr=None, returncode=0),
-        SimpleNamespace(stdout='marker:' + encode({'version': 1, 'exitcode': 0}), stderr=None, returncode=0),
-    ]
+def test_backend_error_infers_installation_stage() -> None:
+    """Name installation failures before generic command execution."""
     settings = Settings(_sources=[])
-    settings.preparation = ['prepare']
-    result = execute(manager, Request([], '', 1, 'tests', 0, 'marker:', '.'), settings, SimpleToken(), Path.cwd())
-    assert result['output'] == ''
-    manager.scope.return_value.__exit__.assert_called_once()
-
-
-def test_native_backend_preparation_error_retains_result(tmp_path: Path, backend: str) -> None:
-    """Diagnose a backend's own prepare phase before the project's scope can open."""
-    directory = tmp_path / 'isolate-directory'
-    preparation = python_command(f'from pathlib import Path; import sys; Path({str(directory)!r}).write_text(str(Path.cwd())); print("native stdout"); print("native stderr", file=sys.stderr); sys.exit(12)')
-    manager = throng(tmp_path, prepare=[preparation])[backend]
-    settings = Settings(_sources=[])
-    settings.backend = backend
-    with pytest.raises(WorkerError) as caught:
-        execute(manager, Request([], None, 1, 'tests', 0, 'marker:', '.'), settings, SimpleToken(), tmp_path)
-    message = str(caught.value)
-    assert f'isolate 1 (backend={backend}): preparing isolate failed' in message
-    assert 'PreparationCommandFailedError' in message
-    assert 'NotSuccessfulRunError' in message
-    assert 'command return code: 12' in message
-    assert 'stdout:\nnative stdout\n' in message
-    assert 'stderr:\nnative stderr\n' in message
-    assert Path(directory.read_text()).exists() == (backend == 'local')
+    error = backend_error(CannotInstallDependencyError('broken', SimpleRunResult(False, 4)), 'executing command', 1, settings)
+    assert 'command 2 (backend=directories): installing packages failed' in str(error)

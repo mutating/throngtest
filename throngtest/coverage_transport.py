@@ -26,10 +26,19 @@ def export(value: str) -> None:
     root = Path.cwd().resolve()
     directory = root / request.directory
     marker = directory / marker_path(request.marker)
+    if not marker.is_file():
+        # The pytest command may have failed before coverage started. Treat
+        # that as "nothing to export" so the original worker error survives.
+        return
     since = marker.stat().st_mtime_ns
     data_files = cast(Dict[str, str], json.loads(marker.read_text()))
     files: Dict[str, List[str]] = {}
-    for name in request.coverage_agents or []:
+
+    def data_name_length(name: str) -> int:
+        return len(Path(data_files[name]).name)
+
+    names = sorted(request.coverage_agents or [], key=data_name_length, reverse=True)
+    for name in names:
         candidates: Set[Path] = set()
         data_file = Path(data_files[name])
         if not data_file.is_absolute():
@@ -42,6 +51,7 @@ def export(value: str) -> None:
                 content = path.read_bytes()
                 if content.startswith(b'SQLite format 3\x00'):
                     files[name].append(base64.b64encode(content).decode('ascii'))
+                    path.unlink()
     marker.unlink()
     sys.stdout.write(request.marker + encode({'version': 1, 'root': str(root), 'files': files}) + '\n')
 

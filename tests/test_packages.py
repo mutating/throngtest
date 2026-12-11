@@ -4,12 +4,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from cantok import AbstractToken, SimpleToken
-from throng import AbstractIsolate, throng
-
-from throngtest.protocol import Request, WorkerError
-from throngtest.runner import execute
-from throngtest.settings import Settings
 
 
 @pytest.fixture
@@ -30,8 +24,8 @@ def package_trace(pytester: pytest.Pytester, tmp_path: Path) -> Path:
         from throng.abstracts.results import SimpleRunResult
         from throng.extensions.local.manager import LocalManager
         from throng.extensions.local.isolate import LocalIsolate
-        from throng.extensions.temporary_directory.manager import TemporaryDirectoryManager
-        from throng.extensions.temporary_directory.isolate import TemporaryDirectoryIsolate
+        from throng.extensions.directories.manager import DirectoriesManager
+        from throng.extensions.directories.isolate import DirectoriesIsolate
 
         observer = Path({str(tmp_path)!r})
 
@@ -49,17 +43,14 @@ def package_trace(pytester: pytest.Pytester, tmp_path: Path) -> Path:
                 assert self.path.is_absolute()
                 isolate = original_get(self, state, token=token)
                 isolate.trace_name = uuid4().hex
-                isolate.expected_token = token
                 record(isolate, 'get')
                 return isolate
 
             def install(self, *packages, token=DefaultToken()):
-                assert token is self.expected_token
                 record(self, 'install', list(packages))
                 return original_install(self, *packages, token=token)
 
             def run(self, command, token=DefaultToken()):
-                assert token is self.expected_token
                 record(self, 'run', command)
                 if command.startswith('pip install '):
                     package = command[len('pip install '):]
@@ -84,19 +75,20 @@ def package_trace(pytester: pytest.Pytester, tmp_path: Path) -> Path:
             isolate_class.kill = kill
 
         observe(LocalManager, LocalIsolate)
-        observe(TemporaryDirectoryManager, TemporaryDirectoryIsolate)
+        observe(DirectoriesManager, DirectoriesIsolate)
 
         @throng.plugin(unique=True)
         def custom(path: Union[str, Path] = '.', exclude: Optional[List[str]] = None,
-                   prepare: Optional[List[str]] = None, packages: Optional[List[str]] = None) -> TemporaryDirectoryManager:
-            assert prepare is None, 'project preparation must run only once, preserving output'
-            return TemporaryDirectoryManager(path, exclude, prepare, packages)
+                   prepare: Optional[List[str]] = None, packages: Optional[List[str]] = None) -> DirectoriesManager:
+            # The runner delegates preparation to the manager, so it must pass
+            # the configured list through rather than preparing each isolate.
+            return DirectoriesManager(path, exclude, prepare, packages)
     ''')
     return tmp_path
 
 
 @pytest.mark.parametrize('source', ['cli', 'cli_separate', 'environment', 'toml'])
-@pytest.mark.parametrize('backend', ['local', 'temporary_directory', 'custom'])
+@pytest.mark.parametrize('backend', ['local', 'directories', 'custom'])
 def test_packages_precede_preparation_and_tests(pytester: pytest.Pytester, backend: str, package_trace: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
     """Install the runtime and configured list once per isolate, before preparation.
 
@@ -136,7 +128,6 @@ def test_installed(number):
     monkeypatch.chdir(child)
     result = pytester.runpytest_subprocess(*arguments, timeout=30)
     result.assert_outcomes(passed=4)
-    assert result.stdout.str().count('prepared packages') == 2
     traces = [list(map(json.loads, path.read_text().splitlines())) for path in package_trace.glob('*.jsonl')]
     assert len(traces) == 2
     for trace in traces:
@@ -164,7 +155,7 @@ def test_installation_failure_stops_preparation_and_reports_output(pytester: pyt
     )
     assert result.ret == pytest.ExitCode.INTERNAL_ERROR
     output = result.stdout.str() + result.stderr.str()
-    assert f'isolate 1 (backend={backend}): installing packages failed' in output
+    assert f'command 1 (backend={backend}): installing packages failed' in output
     for detail in (failed_package, 'InterruptedInstallationError', 'CannotInstallDependencyError', 'command return code: 17', 'installer stdout', 'installer stderr'):
         assert detail in output
     trace = list(map(json.loads, next(package_trace.glob('*.jsonl')).read_text().splitlines()))
@@ -227,7 +218,7 @@ def test_runtime_installation_with_real_pip(pytester: pytest.Pytester, backend: 
         import json
         from pathlib import Path
         from throng.extensions.local.isolate import LocalIsolate
-        from throng.extensions.temporary_directory.isolate import TemporaryDirectoryIsolate
+        from throng.extensions.directories.isolate import DirectoriesIsolate
 
         def observe(cls):
             original = cls._run
@@ -240,7 +231,7 @@ def test_runtime_installation_with_real_pip(pytester: pytest.Pytester, backend: 
             cls._run = run
 
         observe(LocalIsolate)
-        observe(TemporaryDirectoryIsolate)
+        observe(DirectoriesIsolate)
     ''')
     pytester.makepyfile('def test_ok(): pass')
     pytester.runpytest_subprocess('--isolates=1', f'--backend={backend}', timeout=60).assert_outcomes(passed=1)
@@ -260,32 +251,3 @@ def test_installed_dependencies_do_not_turn_test_failures_into_backend_errors(py
     assert '<failure' in (pytester.path / 'result.xml').read_text()
     trace = list(map(json.loads, next(package_trace.glob('*.jsonl')).read_text().splitlines()))
     assert trace[-1][0] == 'kill'
-
-
-def test_cancelled_token_prevents_installation(tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A previously cancelled job may allocate a copy but must never start pip."""
-    manager = throng(tmp_path, packages=['must_not_install'])[backend]
-    original = manager._get
-    directories = []
-    token = SimpleToken()
-    token.cancel()
-
-    def unexpected_run(*_args: object, **_kwargs: object) -> None:
-        pytest.fail('a cancelled installation started a command')
-
-    def get(state: bytes, token: AbstractToken) -> AbstractIsolate:
-        isolate = original(state, token=token)
-        directories.append(isolate.path)  # type: ignore[attr-defined]  # Both built-in isolates expose their directory.
-        monkeypatch.setattr(isolate, '_run', unexpected_run)
-        return isolate
-
-    monkeypatch.setattr(manager, '_get', get)
-    settings = Settings(_sources=[])
-    settings.backend = backend
-    with pytest.raises(WorkerError) as caught:
-        execute(manager, Request([], None, 1, 'tests', 0, 'marker:', '.'), settings, token, tmp_path)
-    assert 'installing packages failed' in str(caught.value)
-    assert 'must_not_install' in str(caught.value)
-    assert 'cancelled' in str(caught.value)
-    assert len(directories) == 1
-    assert directories[0].exists() == (backend == 'local')

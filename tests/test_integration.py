@@ -1,5 +1,7 @@
 import json
 import os
+import shlex
+import sys
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -23,7 +25,7 @@ def test_real_isolates_execute_every_test_once(pytester: pytest.Pytester, backen
         from pathlib import Path
         from uuid import uuid4
         from throng.extensions.local.isolate import LocalIsolate
-        from throng.extensions.temporary_directory.isolate import TemporaryDirectoryIsolate
+        from throng.extensions.directories.isolate import DirectoriesIsolate
         def observe(cls):
             original = cls.run
             def traced(self, *args, **kwargs):
@@ -32,7 +34,7 @@ def test_real_isolates_execute_every_test_once(pytester: pytest.Pytester, backen
                 return original(self, *args, **kwargs)
             cls.run = traced
         observe(LocalIsolate)
-        observe(TemporaryDirectoryIsolate)
+        observe(DirectoriesIsolate)
     ''')
     pytester.makepyfile(f'''
         import json, os
@@ -50,7 +52,7 @@ def test_real_isolates_execute_every_test_once(pytester: pytest.Pytester, backen
     result.assert_outcomes(passed=8)
     records = [json.loads((tmp_path / str(index)).read_text()) for index in range(8)]
     dispatched = [path.read_text() for path in tmp_path.glob('dispatch-*')]
-    expected_class = 'LocalIsolate' if backend == 'local' else 'TemporaryDirectoryIsolate'
+    expected_class = 'LocalIsolate' if backend == 'local' else 'DirectoriesIsolate'
     assert dispatched == [expected_class] * isolates
     assert len({record['pid'] for record in records}) == isolates
     directories = {record['cwd'] for record in records}
@@ -83,7 +85,7 @@ def test_temporary_isolates_overlap(pytester: pytest.Pytester, tmp_path: Path) -
                 assert time.monotonic() < deadline, 'isolates did not run concurrently'
                 time.sleep(0.01)
     ''')
-    run(pytester, 'temporary_directory').assert_outcomes(passed=2)
+    run(pytester, 'directories').assert_outcomes(passed=2)
 
 
 def test_files_stay_together_and_fixtures_work(pytester: pytest.Pytester, backend: str, tmp_path: Path) -> None:
@@ -277,7 +279,7 @@ def test_collection_diagnostic_for_absolute_parameter_path(pytester: pytest.Pyte
         @pytest.mark.parametrize('value', [{path_expression}])
         def test_item(value): raise AssertionError('test must not execute')
     ''')
-    result = run(pytester, 'temporary_directory', '--check-fingerprints')
+    result = run(pytester, 'directories', '--check-fingerprints')
     assert result.ret == pytest.ExitCode.INTERNAL_ERROR
     output = result.stdout.str() + result.stderr.str()
     assert 'controller: 1 selected tests\nisolate: 1 selected tests' in output
@@ -329,7 +331,7 @@ def test_enable_using_skelet_sources(pytester: pytest.Pytester, backend: str, mo
     pytester.makepyfile(test_a='def test_a(): pass', test_b='def test_b(): pass')
     result = pytester.runpytest_subprocess()
     result.assert_outcomes(passed=2)
-    result.stdout.fnmatch_lines([f'*throngtest: 2 isolates, backend={backend}, distribution=files*'])
+    result.stdout.fnmatch_lines([f'*throngtest: 2 isolates, 2 commands, backend={backend}, distribution=files*'])
 
 
 @pytest.mark.parametrize('inside', [True, False])
@@ -350,6 +352,56 @@ def test_invocation_directory_and_absolute_nodeid(pytester: pytest.Pytester, bac
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.parametrize('option', ['--ignore', '--deselect'])
+def test_absolute_ignore_and_deselect_paths_are_relocated(pytester: pytest.Pytester, option: str) -> None:
+    """Keep absolute path-valued pytest options inside the directory snapshot."""
+    pytester.makepyfile(test_good='def test_ok(): pass', test_bad='def test_bad(): assert False')
+    bad = pytester.path / 'test_bad.py'
+    value = str(bad) if option == '--ignore' else 'test_bad.py::test_bad'
+    result = run(pytester, 'directories', f'{option}={value}', '--commands=2')
+    result.assert_outcomes(passed=1)
+
+
+def test_snapshot_includes_invocation_when_rootdir_is_subdirectory(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Copy the launch directory even when pytest's rootdir is below it."""
+    pytester.makeini('[pytest]')
+    (pytester.path / 'app.py').write_text('VALUE = 42\n')
+    tests = pytester.path / 'tests'
+    tests.mkdir()
+    (tests / 'test_import.py').write_text('from app import VALUE\ndef test_value(): assert VALUE == 42\n')
+    monkeypatch.chdir(pytester.path)
+    result = pytester.runpytest_subprocess(
+        '--isolates=1', '--backend=directories', 'tests', '--rootdir=tests',
+        '--cov=app', '--cov-fail-under=100', timeout=30,
+    )
+    result.assert_outcomes(passed=1)
+
+
+def test_relative_parent_project_path_is_relocated(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Normalize a relative project path containing parent traversal."""
+    project = pytester.path / 'project'
+    project.mkdir()
+    (project / 'test_a.py').write_text('def test_ok(): pass')
+    outside = pytester.path / 'outside'
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+    result = pytester.runpytest_subprocess('--isolates=1', '--backend=directories', '../project', timeout=30)
+    result.assert_outcomes(passed=1)
+
+
+def test_empty_invocation_directory_is_created_in_isolate(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Create an empty launch directory that is absent from the directory snapshot."""
+    pytester.makeini('[pytest]')
+    test = pytester.makepyfile(test_outside='def test_ok(): pass')
+    empty = pytester.path / 'empty'
+    empty.mkdir()
+    monkeypatch.chdir(empty)
+    result = pytester.runpytest_subprocess(
+        '--isolates=1', '--backend=directories', str(test) + '::test_ok', timeout=30,
+    )
+    result.assert_outcomes(passed=1)
+
+
 def test_missing_interpreter(pytester: pytest.Pytester, backend: str) -> None:
     """Report a missing configured Python executable as a worker startup failure."""
     pytester.makepyfile('def test_ok(): pass')
@@ -358,12 +410,90 @@ def test_missing_interpreter(pytester: pytest.Pytester, backend: str) -> None:
     assert 'worker terminated without a result' in result.stdout.str() + result.stderr.str()
 
 
+@pytest.mark.parametrize('backend', ['local', 'directories'])
+def test_filterwarnings_error_does_not_break_worker(pytester: pytest.Pytester, backend: str) -> None:
+    """Avoid pytest assertion-rewrite warnings when the worker package is preloaded."""
+    pytester.makeini('[pytest]\nfilterwarnings = error')
+    pytester.makepyfile('def test_ok(): pass')
+    pytester.runpytest_subprocess('--isolates=1', f'--backend={backend}', timeout=30).assert_outcomes(passed=1)
+
+
+def test_duplicate_nodeids_with_collection_error_count_once(pytester: pytest.Pytester) -> None:
+    """Do not duplicate one controller collection error across commands."""
+    pytester.makepyfile(test_good='def test_ok(): pass', test_broken='raise RuntimeError("boom")')
+    result = pytester.runpytest_subprocess(
+        '--isolates=2', '--backend=directories', '--keep-duplicates', '--continue-on-collection-errors',
+        '--junitxml=result.xml', 'test_good.py', 'test_good.py', 'test_broken.py', timeout=30,
+    )
+    result.assert_outcomes(passed=2, errors=1)
+    assert len(ElementTree.parse(pytester.path / 'result.xml').findall('.//error')) == 1
+
+
+def test_worker_only_collection_error_is_reported(pytester: pytest.Pytester) -> None:
+    """Replay passing tests and show a collection error created inside the isolate."""
+    preparation = shlex.join([
+        sys.executable, '-c',
+        "from pathlib import Path; Path('test_generated.py').write_text('raise RuntimeError(\"worker collection\")')",
+    ])
+    pytester.makepyfile('def test_ok(): pass')
+    result = pytester.runpytest_subprocess(
+        '--isolates=1', '--commands=1', '--backend=directories', '--continue-on-collection-errors',
+        '--preparation=' + json.dumps([preparation]), timeout=30,
+    )
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    assert result.parseoutcomes().get('passed') == 1
+    assert 'worker collection' in result.stdout.str() + result.stderr.str()
+
+
+def test_worker_collection_error_with_exitfirst_is_a_pytest_error(pytester: pytest.Pytester) -> None:
+    """Respect fail-fast and retain collection errors in JUnit output."""
+    preparation = shlex.join([
+        sys.executable, '-c',
+        "from pathlib import Path; Path('test_generated.py').write_text('raise RuntimeError(\"worker collection\")')",
+    ])
+    pytester.makepyfile('def test_ok(): pass')
+    result = pytester.runpytest_subprocess(
+        '--isolates=1', '--commands=1', '--backend=directories', '--continue-on-collection-errors', '-x',
+        '--junitxml=result.xml', '--preparation=' + json.dumps([preparation]), timeout=30,
+    )
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    assert 'worker collection' in result.stdout.str() + result.stderr.str()
+    assert 'did not execute its assigned tests' not in result.stdout.str() + result.stderr.str()
+    assert len(ElementTree.parse(pytester.path / 'result.xml').findall('.//error')) == 1
+
+
+@pytest.mark.parametrize('option', ['--setup-plan', '--setup-only'])
+def test_setup_plan_modes_run_in_controller(pytester: pytest.Pytester, option: str) -> None:
+    """Leave setup planning modes to pytest instead of replaying partial phases."""
+    pytester.makepyfile('def test_ok(): pass')
+    result = pytester.runpytest_subprocess('--isolates=1', '--backend=directories', option, timeout=30)
+    assert result.ret == pytest.ExitCode.OK
+
+
+def test_double_dash_stays_before_service_options(pytester: pytest.Pytester) -> None:
+    """Run standard pytest positional arguments after a user separator."""
+    pytester.makepyfile(test_separator='def test_ok(): pass')
+    result = pytester.runpytest_subprocess(
+        '--isolates=2', '--backend=directories', '--', 'test_separator.py', timeout=30,
+    )
+    result.assert_outcomes(passed=1)
+
+
+def test_legacy_backend_name_is_mapped(pytester: pytest.Pytester) -> None:
+    """Keep the pre-0.0.13 temporary_directory spelling working as an alias."""
+    pytester.makepyfile('def test_ok(): pass')
+    result = pytester.runpytest_subprocess('--isolates=1', '--backend=temporary_directory', timeout=30)
+    result.assert_outcomes(passed=1)
+
+
 def test_unknown_backend(pytester: pytest.Pytester) -> None:
     """Reject unknown backends with a usage error listing the built-in alternatives."""
     pytester.makepyfile('def test_ok(): pass')
     result = run(pytester, 'unknown')
     assert result.ret == pytest.ExitCode.USAGE_ERROR
-    result.stderr.fnmatch_lines(['*unknown backend*local*temporary_directory*'])
+    result.stderr.fnmatch_lines(['*unknown backend*'])
+    assert 'local' in result.stderr.str()
+    assert 'directories' in result.stderr.str()
 
 
 @pytest.mark.parametrize('option', ['--pdb', '--lf', '--ff', '--nf', '--sw'])
@@ -384,7 +514,7 @@ def test_excluded_file_is_not_copied(pytester: pytest.Pytester) -> None:
     """Omit explicitly excluded project files from temporary isolate copies."""
     (pytester.path / 'private.txt').write_text('not for the snapshot')
     pytester.makepyfile('from pathlib import Path\ndef test_excluded(): assert not Path("private.txt").exists()')
-    run(pytester, 'temporary_directory', '--exclude=["private.txt"]').assert_outcomes(passed=1)
+    run(pytester, 'directories', '--exclude=["private.txt"]').assert_outcomes(passed=1)
 
 
 def test_strict_xpass_is_failure(pytester: pytest.Pytester, backend: str) -> None:
@@ -396,17 +526,64 @@ def test_strict_xpass_is_failure(pytester: pytest.Pytester, backend: str) -> Non
 
 
 def test_without_terminal_reporter(pytester: pytest.Pytester, backend: str) -> None:
-    """Complete isolate execution successfully with pytest's terminal reporter disabled."""
+    """Forward -s output even when pytest's terminal reporter is disabled."""
     pytester.makepyfile('def test_ok(): print("output without terminal")')
-    assert run(pytester, backend, '-p', 'no:terminal', '-s', '--assert=plain').ret == pytest.ExitCode.OK
+    result = run(pytester, backend, '-p', 'no:terminal', '-s', '--assert=plain')
+    assert result.ret == pytest.ExitCode.OK
+    assert 'output without terminal' in result.stdout.str()
 
 
-def test_failfast_cancels_running_isolate_and_removes_copies(pytester: pytest.Pytester, tmp_path: Path) -> None:
-    """Cancel an active sibling isolate on failfast and remove both temporary copies.
+def test_failfast_does_not_execute_commands_that_never_started(pytester: pytest.Pytester, tmp_path: Path) -> None:
+    """Stop dispatching later logical commands after the controller sees a failure."""
+    pytester.makepyfile(f'''
+        from pathlib import Path
+        import pytest
+        observer = Path({str(tmp_path)!r})
+        def test_first():
+            pytest.fail('stop dispatching')
+        def test_second():
+            pass
+        def test_queued_a():
+            (observer / 'queued-a').touch()
+        def test_queued_b():
+            (observer / 'queued-b').touch()
+        def test_queued_c():
+            (observer / 'queued-c').touch()
+    ''')
+    result = run(pytester, 'directories', '--commands=5', '-x')
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    assert not list(tmp_path.glob('queued-*'))
+
+
+def test_failfast_does_not_start_later_batch_after_late_failure(pytester: pytest.Pytester, tmp_path: Path) -> None:
+    """Do not submit a new batch when a later command in the current batch failed."""
+    pytester.makepyfile(f'''
+        import time
+        from pathlib import Path
+        import pytest
+        observer = Path({str(tmp_path)!r})
+        @pytest.mark.parametrize('index', range(8))
+        def test_item(index):
+            if index < 3:
+                time.sleep(0.5)
+            elif index == 3:
+                time.sleep(0.01)
+                pytest.fail('late failure')
+            else:
+                (observer / f'started-{{index}}').touch()
+                time.sleep(0.1)
+    ''')
+    result = pytester.runpytest_subprocess('--isolates=4', '--commands=8', '--backend=directories', '-x', timeout=30)
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    assert not list(tmp_path.glob('started-*'))
+
+
+def test_failfast_allows_running_isolate_to_finish_and_removes_copies(pytester: pytest.Pytester, tmp_path: Path) -> None:
+    """Let an already running command finish while still cleaning both isolates.
 
     The failing test waits for the slow test's external start marker before
-    failing. A marker after the slow sleep detects missed cancellation, while
-    externally recorded paths let the controller check cleanup after shutdown.
+    failing. The slow command is then allowed to complete, which is the
+    documented fast-shutdown behavior. Externally recorded paths verify cleanup.
     """
     pytester.makepyfile(f'''
         import time
@@ -419,18 +596,31 @@ def test_failfast_cancels_running_isolate_and_removes_copies(pytester: pytest.Py
             while not (observer / 'started').exists():
                 assert time.monotonic() < deadline
                 time.sleep(0.01)
-            pytest.fail('cancel the other isolate')
+            pytest.fail('stop the run')
         def test_slow():
             (observer / 'slow-directory').write_text(str(Path.cwd()))
             (observer / 'started').touch()
-            time.sleep(10)
-            (observer / 'not-cancelled').touch()
+            time.sleep(1)
+            (observer / 'finished').touch()
     ''')
-    result = run(pytester, 'temporary_directory', '-x')
+    result = run(pytester, 'directories', '-x')
     assert result.ret == pytest.ExitCode.TESTS_FAILED
-    assert not (tmp_path / 'not-cancelled').exists()
+    assert (tmp_path / 'finished').exists()
     assert not Path((tmp_path / 'fast-directory').read_text()).exists()
     assert not Path((tmp_path / 'slow-directory').read_text()).exists()
+
+
+def test_early_worker_keyboard_interrupt_is_interrupted(pytester: pytest.Pytester) -> None:
+    """Preserve exit 2 when the worker interrupts before collection finishes."""
+    pytester.makeconftest('''
+        from throngtest.settings import WORKER
+        def pytest_sessionstart(session):
+            if session.config.stash.get(WORKER, False):
+                raise KeyboardInterrupt
+    ''')
+    pytester.makepyfile('def test_ok(): pass')
+    result = pytester.runpytest_subprocess('--isolates=1', '--commands=1', '--backend=directories', timeout=30)
+    assert result.ret == pytest.ExitCode.INTERRUPTED
 
 
 def test_keyboard_interrupt_in_worker(pytester: pytest.Pytester, backend: str) -> None:

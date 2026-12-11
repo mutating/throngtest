@@ -1,17 +1,22 @@
 import json
 import sys
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
-from throngtest.settings import Settings, read_settings
+from throngtest import plugin
+from throngtest.protocol import Request
+from throngtest.settings import ARGUMENTS, WORKER, Settings, read_settings
 
 
 def test_defaults(pytester: pytest.Pytester) -> None:
     """Use the documented defaults when no configuration source supplies values."""
     settings = read_settings(pytester.parseconfig())
     assert settings.isolates == 4
+    assert settings.commands == 0
     assert settings.check_fingerprints is False
-    assert settings.backend == 'temporary_directory'
+    assert settings.backend == 'directories'
     assert settings.distribution == 'tests'
     assert settings.python == sys.executable
     assert '.git/' in settings.exclude
@@ -25,9 +30,10 @@ def test_precedence_and_fresh_environment(pytester: pytest.Pytester, monkeypatch
     Reusing the same pytest config after environment changes detects settings
     cached between reads; explicit CLI values then verify the highest priority.
     """
-    pytester.makepyprojecttoml('[tool.throngtest]\nisolates = 2\nbackend = "local"\ndistribution = "files"\nexclude = ["large/"]')
+    pytester.makepyprojecttoml('[tool.throngtest]\nisolates = 2\ncommands = 5\nbackend = "local"\ndistribution = "files"\nexclude = ["large/"]')
     config = pytester.parseconfig()
     assert read_settings(config).isolates == 2
+    assert read_settings(config).commands == 5
     assert read_settings(config).backend == 'local'
     assert read_settings(config).distribution == 'files'
     assert read_settings(config).exclude == ['large/']
@@ -35,15 +41,18 @@ def test_precedence_and_fresh_environment(pytester: pytest.Pytester, monkeypatch
     assert read_settings(config).isolates == 3
     monkeypatch.setenv('THRONGTEST_ISOLATES', '4')
     assert read_settings(config).isolates == 4
-    config = pytester.parseconfig('--isolates=0', '--distribution=tests', '--python=custom python', '--exclude=["custom/"]')
+    monkeypatch.setenv('THRONGTEST_COMMANDS', '6')
+    assert read_settings(config).commands == 6
+    config = pytester.parseconfig('--isolates=0', '--commands=7', '--distribution=tests', '--python=custom python', '--exclude=["custom/"]')
     settings = read_settings(config)
     assert settings.isolates == 0
+    assert settings.commands == 7
     assert settings.distribution == 'tests'
     assert settings.python == 'custom python'
     assert settings.exclude == ['custom/']
 
 
-@pytest.mark.parametrize(('name', 'value'), [('isolates', '-1'), ('isolates', 'nope'), ('backend', ' '), ('distribution', 'other'), ('python', ''), ('exclude', 'oops'), ('preparation', 'oops'), ('packages', 'oops')])
+@pytest.mark.parametrize(('name', 'value'), [('isolates', '-1'), ('isolates', 'nope'), ('commands', '-1'), ('commands', 'nope'), ('backend', ' '), ('distribution', 'other'), ('python', ''), ('exclude', 'oops'), ('preparation', 'oops'), ('packages', 'oops')])
 def test_invalid_cli(pytester: pytest.Pytester, name: str, value: str) -> None:
     """Report invalid CLI values as plugin-specific pytest usage errors."""
     with pytest.raises(pytest.UsageError, match='throngtest:'):
@@ -55,26 +64,66 @@ def test_isolates_cli(pytester: pytest.Pytester) -> None:
     result = pytester.runpytest_subprocess('--help')
     assert result.ret == pytest.ExitCode.OK
     assert '--isolates=COUNT' in result.stdout.str()
+    assert '--commands=COUNT' in result.stdout.str()
     assert '--throngtest-workers' not in result.stdout.str()
     with pytest.raises(pytest.UsageError, match='unrecognized arguments: --throngtest-workers=2'):
         pytester.parseconfig('--throngtest-workers=2')
 
 
-@pytest.mark.parametrize('name', ['backend', 'distribution', 'python', 'exclude', 'preparation', 'packages', 'check-fingerprints', 'no-check-fingerprints'])
+@pytest.mark.parametrize('name', ['backend', 'distribution', 'python', 'exclude', 'preparation', 'packages', 'commands', 'check-fingerprints', 'no-check-fingerprints'])
 def test_unprefixed_options_replace_old_names(pytester: pytest.Pytester, name: str) -> None:
     """Expose the shorter CLI spelling and reject the removed prefixed name."""
     result = pytester.runpytest_subprocess('--help')
     assert result.ret == pytest.ExitCode.OK
-    option = f'--{name}' if name.endswith('check-fingerprints') else f'--{name}={name.upper()}'
+    option = f'--{name}' if name.endswith('check-fingerprints') else f'--{name}={"COUNT" if name == "commands" else name.upper()}'
     assert option in result.stdout.str()
     assert f'--throngtest-{name}' not in result.stdout.str()
     with pytest.raises(pytest.UsageError, match='unrecognized arguments: --throngtest-'):
         pytester.parseconfig(f'--throngtest-{name}')
 
 
-def test_invalid_toml_type(pytester: pytest.Pytester) -> None:
-    """Reject a TOML isolate count whose type does not match the setting."""
-    pytester.makepyprojecttoml('[tool.throngtest]\nisolates = "two"')
+def test_plugin_cmdline_main_suspends_outer_xdist(pytester: pytest.Pytester) -> None:
+    """Suspend xdist's outer runner before the controller collects tests."""
+    config = pytester.parseconfig('--isolates=1', '-n2')
+    generator = plugin.pytest_cmdline_main(config)
+    next(generator)
+    with pytest.raises(StopIteration):
+        generator.send(None)
+    assert config.option.numprocesses == 0
+
+
+@pytest.mark.parametrize('option', ['--setup-plan', '--setup-only'])
+def test_plugin_setup_modes_skip_distribution(pytester: pytest.Pytester, option: str) -> None:
+    """Leave setup planning modes to the controller instead of registering Runner."""
+    config = pytester.parseconfig('--isolates=1', option)
+    plugin.pytest_configure(config)
+    assert not config.pluginmanager.hasplugin('throngtest-runner')
+
+
+def test_plugin_loads_initial_arguments_and_worker_shard(pytester: pytest.Pytester) -> None:
+    """Store initial arguments and register a shard when worker input is present."""
+    early = SimpleNamespace(stash={})
+    plugin.pytest_load_initial_conftests(cast(pytest.Config, early), ['-x', 'test.py'])
+    assert early.stash[ARGUMENTS] == ['-x', 'test.py']
+    config = pytester.parseconfig('--isolates=1')
+    config.workerinput = {'throngtest': Request([], None, 1, 'tests', 0, 'marker:', '.').pack()}  # type: ignore[attr-defined]
+    plugin.pytest_configure(config)
+    assert config.stash[WORKER] is True
+    assert config.pluginmanager.hasplugin('throngtest-shard')
+
+
+@pytest.mark.parametrize('option', ['--pdb', '--lf'])
+def test_plugin_rejects_incompatible_options(pytester: pytest.Pytester, option: str) -> None:
+    """Reject debugging and cache-dependent options during plugin configuration."""
+    config = pytester.parseconfig('--isolates=1', option)
+    with pytest.raises(pytest.UsageError):
+        plugin.pytest_configure(config)
+
+
+@pytest.mark.parametrize('setting', ['isolates = "two"', 'isolates = true', 'commands = "two"', 'commands = true'])
+def test_invalid_toml_type(pytester: pytest.Pytester, setting: str) -> None:
+    """Reject TOML counts whose type does not match the setting."""
+    pytester.makepyprojecttoml(f'[tool.throngtest]\n{setting}')
     with pytest.raises(pytest.UsageError, match='throngtest:'):
         read_settings(pytester.parseconfig())
 
