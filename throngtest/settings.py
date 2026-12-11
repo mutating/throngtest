@@ -4,11 +4,13 @@
 # skelet.Storage currently triggers an unlocated Any-expression error in mypy
 # when subclassed. Keep all other strict checks enabled.
 
+import os
 import sys
 from typing import List, cast
 
 import pytest
 from skelet import EnvSource, Field, FixedCLISource, MemorySource, Storage, TOMLSource
+from skelet.errors import CaseError
 
 WORKER = pytest.StashKey[bool]()
 ARGUMENTS = pytest.StashKey[List[str]]()
@@ -54,6 +56,13 @@ class Settings(Storage):
 
 def read_settings(config: pytest.Config) -> Settings:
     try:
+        toml = TOMLSource[object](config.rootpath / 'pyproject.toml', table='tool.throngtest')
+        table = toml.data
+        if not isinstance(table, dict):
+            raise ValueError('[tool.throngtest] must be a table')
+        legacy_env = any(name.upper() == 'THRONGTEST_COMMANDS' for name in os.environ)
+        if legacy_env or 'commands' in table:
+            raise ValueError('`commands` was replaced by `tests_per_shard`; set the desired number of tests per shard, or 0 for up to one shard per isolate')
         check_fingerprints = cast(object, config.getoption('throngtest_check_fingerprints'))
         return Settings(_sources=[
             # Pytest supplies native booleans for flags; skelet validates their
@@ -61,7 +70,7 @@ def read_settings(config: pytest.Config) -> Settings:
             MemorySource[object]({} if check_fingerprints is None else {'check_fingerprints': check_fingerprints}),
             PytestSource(config),
             EnvSource[object](prefix='THRONGTEST_'),
-            TOMLSource[object](config.rootpath / 'pyproject.toml', table='tool.throngtest'),
+            toml,
         ])
-    except (TypeError, ValueError, OSError) as error:
+    except (CaseError, TypeError, ValueError, OSError) as error:
         raise pytest.UsageError(f'throngtest: {error}') from error

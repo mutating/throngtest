@@ -155,7 +155,7 @@ def test_installation_failure_stops_preparation_and_reports_output(pytester: pyt
     )
     assert result.ret == pytest.ExitCode.INTERNAL_ERROR
     output = result.stdout.str() + result.stderr.str()
-    assert f'command 1 (backend={backend}): installing packages failed' in output
+    assert f'shard 1 (backend={backend}): installing packages failed' in output
     for detail in (failed_package, 'InterruptedInstallationError', 'CannotInstallDependencyError', 'command return code: 17', 'installer stdout', 'installer stderr'):
         assert detail in output
     trace = list(map(json.loads, next(package_trace.glob('*.jsonl')).read_text().splitlines()))

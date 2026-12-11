@@ -63,7 +63,7 @@ def test_session_fixture_runs_once_per_shard_when_isolate_reused(pytester: pytes
 
 
 def test_empty_shards_are_not_dispatched(pytester: pytest.Pytester, tmp_path: Path) -> None:
-    """Create only as many shards as there are nonempty test groups."""
+    """Do not dispatch requested shards that have no nonempty file group."""
     pytester.makeconftest(f'''
         from pathlib import Path
         from throng.extensions.directories.isolate import DirectoriesIsolate
@@ -76,7 +76,12 @@ def test_empty_shards_are_not_dispatched(pytester: pytest.Pytester, tmp_path: Pa
             return original(self, command, *args, **kwargs)
         DirectoriesIsolate.run = traced
     ''')
-    pytester.makepyfile(test_a='def test_a(): pass', test_b='def test_b(): pass')
-    result = pytester.runpytest_subprocess('--isolates=4', '--tests-per-shard=1', '--backend=directories', timeout=30)
-    result.assert_outcomes(passed=2)
+    pytester.makepyfile(
+        test_a='def test_a1(): pass\ndef test_a2(): pass',
+        test_b='def test_b1(): pass\ndef test_b2(): pass',
+    )
+    result = pytester.runpytest_subprocess(
+        '--isolates=4', '--tests-per-shard=1', '--distribution=files', '--backend=directories', timeout=30,
+    )
+    result.assert_outcomes(passed=4)
     assert len((tmp_path / 'dispatches').read_text().splitlines()) == 2

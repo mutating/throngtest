@@ -138,18 +138,37 @@ def test_python_environment_restores_path_on_exception(monkeypatch: pytest.Monke
     assert os.environ['PATH'] == '/elsewhere'
 
 
-def test_worker_arguments_drop_controller_only_tests_per_shard(pytester: pytest.Pytester, tmp_path: Path) -> None:
-    """Do not pass the controller-only shard sizing option to older workers."""
+def test_worker_arguments_remove_controller_only_tests_per_shard(pytester: pytest.Pytester, tmp_path: Path) -> None:
+    """Replace the controller-only option with a neutral barrier for older workers."""
     config = pytester.parseconfig('--isolates=0')
     config.stash[ARGUMENTS] = ['--tests-per-shard', '5', '--tests-per-shard=6', 'test.py']
-    assert worker_arguments(config, tmp_path, tmp_path, Path()) == ['test.py', '--rootdir', '.']
+    assert worker_arguments(config, tmp_path, tmp_path, Path()) == [
+        '-o', 'addopts=', '-o', 'addopts=', 'test.py', '--rootdir', '.',
+    ]
 
 
 def test_worker_arguments_insert_service_options_before_separator(pytester: pytest.Pytester, tmp_path: Path) -> None:
-    """Keep --rootdir before the user's positional separator."""
+    """Keep --rootdir before the separator and preserve all positional arguments."""
     config = pytester.parseconfig('--isolates=0')
-    config.stash[ARGUMENTS] = ['--', 'test.py']
-    assert worker_arguments(config, tmp_path, tmp_path, Path()) == ['--rootdir', '.', '--', 'test.py']
+    config.stash[ARGUMENTS] = ['--', '--tests-per-shard=5.py', '--tests-per-shard', '5', 'test.py']
+    assert worker_arguments(config, tmp_path, tmp_path, Path()) == [
+        '--rootdir', '.', '--', '--tests-per-shard=5.py', '--tests-per-shard', '5', 'test.py',
+    ]
+
+
+def test_worker_arguments_do_not_consume_options_as_optional_cov_values(pytester: pytest.Pytester, tmp_path: Path) -> None:
+    """Treat the next option as a separate argument when --cov has no value."""
+    config = pytester.parseconfig('--isolates=0')
+    config.stash[ARGUMENTS] = ['--cov', '--tests-per-shard=5', 'test.py']
+    assert worker_arguments(config, tmp_path, tmp_path, Path()) == [
+        '--cov', '-o', 'addopts=', 'test.py', '--rootdir', '.',
+    ]
+    config.stash[ARGUMENTS] = ['--cov', '--', '--tests-per-shard=5.py']
+    assert worker_arguments(config, tmp_path, tmp_path, Path()) == [
+        '--cov', '--rootdir', '.', '--', '--tests-per-shard=5.py',
+    ]
+    config.stash[ARGUMENTS] = ['--cov', 'pkg', 'test.py']
+    assert worker_arguments(config, tmp_path, tmp_path, Path()) == ['--cov', 'pkg', 'test.py', '--rootdir', '.']
 
 
 def test_worker_arguments_relocate_path_option_values(pytester: pytest.Pytester, tmp_path: Path) -> None:
@@ -227,18 +246,18 @@ def test_coverage_environment_needed(shared: bool, enabled: List[str], expected:
     assert coverage_environment_needed(shared, enabled) is expected
 
 
-def test_backend_error_reports_generic_command_failure() -> None:
-    """Keep the backend name and command number visible for arbitrary failures."""
+def test_backend_error_reports_generic_shard_failure() -> None:
+    """Keep the backend name and shard number visible for arbitrary failures."""
     settings = Settings(_sources=[])
     settings.backend = 'probe'
     failure = RuntimeError('connection lost')
-    error = backend_error(failure, 'executing command', 2, settings)
-    assert 'command 3 (backend=probe): executing command failed' in str(error)
+    error = backend_error(failure, 'executing shard', 2, settings)
+    assert 'shard 3 (backend=probe): executing shard failed' in str(error)
     assert 'RuntimeError: connection lost' in str(error)
 
 
 def test_backend_error_formats_grouped_cleanup_errors() -> None:
-    """Expand ExceptionGroup-like sub-exceptions and omit a command number."""
+    """Expand ExceptionGroup-like sub-exceptions and omit a shard number."""
     class GroupError(Exception):
         def __init__(self) -> None:
             super().__init__('cleanup group')
@@ -249,14 +268,14 @@ def test_backend_error_formats_grouped_cleanup_errors() -> None:
     message = str(error)
     assert 'pool (backend=directories): releasing pool failed' in message
     assert 'RuntimeError: cleanup failed' in message
-    assert 'command ' not in message
+    assert 'shard ' not in message
 
 
 def test_backend_error_infers_installation_stage() -> None:
-    """Name installation failures before generic command execution."""
+    """Name installation failures before generic shard execution."""
     settings = Settings(_sources=[])
-    error = backend_error(CannotInstallDependencyError('broken', SimpleRunResult(False, 4)), 'executing command', 1, settings)
-    assert 'command 2 (backend=directories): installing packages failed' in str(error)
+    error = backend_error(CannotInstallDependencyError('broken', SimpleRunResult(False, 4)), 'executing shard', 1, settings)
+    assert 'shard 2 (backend=directories): installing packages failed' in str(error)
 
 
 def test_backend_error_infers_preparation_stage() -> None:
@@ -264,7 +283,7 @@ def test_backend_error_infers_preparation_stage() -> None:
     settings = Settings(_sources=[])
     failure = PreparationCommandFailedError('Failed to execute the isolate preparation commands.')
     failure.__cause__ = NotSuccessfulRunError('Command failed.', SimpleRunResult(False, 9, 'out', 'err'))
-    error = backend_error(failure, 'executing command', 0, settings)
+    error = backend_error(failure, 'executing shard', 0, settings)
     message = str(error)
     assert 'preparing isolate failed' in message
     assert 'command return code: 9' in message
@@ -374,7 +393,7 @@ def test_runner_reports_header() -> None:
     settings.tests_per_shard = 7
     header = Runner(settings).pytest_report_header()
     assert '3 isolates' in header
-    assert 'tests_per_shard=7' in header
+    assert 'tests_per_shard=7,' in header
     assert 'backend=directories' in header
 
 
@@ -382,7 +401,7 @@ def test_runner_header_shows_automatic_shard_sizing() -> None:
     """Mark the unknown pre-collection shard count as automatic."""
     settings = Settings(_sources=[])
     settings.isolates = 3
-    assert 'tests_per_shard=auto' in Runner(settings).pytest_report_header()
+    assert 'tests_per_shard=auto,' in Runner(settings).pytest_report_header()
 
 
 def report_data(when: Literal['setup', 'call', 'teardown'], outcome: Literal['passed', 'failed', 'skipped'] = 'passed', nodeid: str = 'test.py::test_a') -> Dict[str, object]:
@@ -434,7 +453,7 @@ def test_corrupted_or_incomplete_reports_never_pass(session: pytest.Session, cha
 
 
 def test_collect_reports_are_replayed_once(session: pytest.Session) -> None:
-    """Count a worker collection error once across repeated command reports."""
+    """Count a worker collection error once across repeated shard reports."""
     report = pytest.CollectReport('test.py', 'failed', 'collection boom', None)
     data = report._to_json()
     data['$report_type'] = 'CollectReport'
@@ -506,7 +525,7 @@ def test_collect_reports_skip_controller_duplicate(session: pytest.Session) -> N
 
 
 def test_replay_accepts_missing_assignment_for_interrupt(session: pytest.Session) -> None:
-    """Treat a missing assignment as an interrupted, empty command."""
+    """Treat a missing assignment as an interrupted, empty shard."""
     replay(session, {'exitcode': 2, 'finished': [], 'reports': []}, None)
 
 
@@ -887,8 +906,8 @@ def test_runner_propagates_pool_usage_errors(pytester: pytest.Pytester, monkeypa
 
 
 @pytest.mark.parametrize(('error', 'message'), [(RuntimeError('task failed'), 'RuntimeError: task failed'), (WorkerError('task failed'), 'task failed')])
-def test_runner_wraps_task_errors_with_command_number(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, error: Exception, message: str) -> None:
-    """Keep task failures inside the command context and convert them to pytest.exit."""
+def test_runner_wraps_task_errors_with_shard_number(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, error: Exception, message: str) -> None:
+    """Keep task failures inside the shard context and convert them to pytest.exit."""
     config = pytester.parseconfigure()
     session = pytest.Session.from_config(config)
     session.items = [cast(pytest.Item, SimpleNamespace(nodeid='test.py::test_a'))]
@@ -918,8 +937,8 @@ def test_runner_wraps_task_errors_with_command_number(pytester: pytest.Pytester,
     assert message in str(caught.value)
 
 
-def test_runner_prefixes_worker_response_errors_with_command(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Include the failing command and backend in worker protocol errors."""
+def test_runner_prefixes_worker_response_errors_with_shard(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Include the failing shard and backend in worker protocol errors."""
     config = pytester.parseconfigure()
     session = pytest.Session.from_config(config)
     session.items = [cast(pytest.Item, SimpleNamespace(nodeid='test.py::test_a'))]
@@ -939,7 +958,7 @@ def test_runner_prefixes_worker_response_errors_with_command(pytester: pytest.Py
     settings.backend = 'probe'
     with pytest.raises(pytest.exit.Exception) as caught:
         Runner(settings).pytest_runtestloop(session)
-    assert 'command 1 (backend=probe): worker terminated without a result' in str(caught.value)
+    assert 'shard 1 (backend=probe): worker terminated without a result' in str(caught.value)
 
 
 def test_pool_is_created_after_environment_sanitization(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -985,8 +1004,8 @@ def test_pool_is_created_after_environment_sanitization(pytester: pytest.Pyteste
     assert os.environ['PATH'] == '/elsewhere'
 
 
-def test_runner_wraps_replay_exceptions_with_command_number(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Attach the failing command number to unexpected replay errors."""
+def test_runner_wraps_replay_exceptions_with_shard_number(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Attach the failing shard number to unexpected replay errors."""
     config = pytester.parseconfigure()
     session = pytest.Session.from_config(config)
     session.items = [cast(pytest.Item, SimpleNamespace(nodeid='test.py::test_a'))]
@@ -1006,7 +1025,7 @@ def test_runner_wraps_replay_exceptions_with_command_number(pytester: pytest.Pyt
     settings.backend = 'probe'
     with pytest.raises(pytest.exit.Exception) as caught:
         Runner(settings).pytest_runtestloop(session)
-    assert 'command 1: replay failed' in str(caught.value)
+    assert 'shard 1: replay failed' in str(caught.value)
 
 
 def test_runner_propagates_pytest_failure_from_replay(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1064,8 +1083,8 @@ def test_runner_reports_interrupted_worker(pytester: pytest.Pytester, monkeypatc
     assert caught.value.returncode == 2
 
 
-def test_runner_keeps_no_tests_exit_code_when_no_command_reports(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Leave the collected count unchanged only when no command finished tests."""
+def test_runner_keeps_no_tests_exit_code_when_no_shard_reports(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave the collected count unchanged only when no shard finished tests."""
     config = pytester.parseconfigure()
     session = pytest.Session.from_config(config)
     session.items = [cast(pytest.Item, SimpleNamespace(nodeid='test.py::test_a'))]
@@ -1094,7 +1113,7 @@ def test_runner_keeps_no_tests_exit_code_when_no_command_reports(pytester: pytes
 
 
 def test_runner_wraps_pool_errors_and_exits(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Report a backend failure with its command number through pytest.exit."""
+    """Report a backend failure with its shard number through pytest.exit."""
     config = pytester.parseconfigure()
     session = pytest.Session.from_config(config)
     session.items = [cast(pytest.Item, SimpleNamespace(nodeid='test.py::test_a'))]
@@ -1114,6 +1133,6 @@ def test_runner_wraps_pool_errors_and_exits(pytester: pytest.Pytester, monkeypat
     settings.backend = 'probe'
     with pytest.raises(pytest.exit.Exception) as caught:
         Runner(settings).pytest_runtestloop(session)
-    assert 'command 1 (backend=probe)' in str(caught.value)
+    assert 'shard 1 (backend=probe)' in str(caught.value)
     assert 'command return code: 7' in str(caught.value)
     assert caught.value.returncode == 3

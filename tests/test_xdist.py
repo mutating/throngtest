@@ -241,6 +241,7 @@ def test_duplicate_nodeids_with_collapsing_scheduler_are_rejected(pytester: pyte
     )
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     assert 'keep-duplicates' in result.stdout.str() + result.stderr.str()
+    assert 'in one shard' in result.stdout.str() + result.stderr.str()
 
 
 def test_nested_keyboard_interrupt_after_failure_stays_interrupted(pytester: pytest.Pytester) -> None:

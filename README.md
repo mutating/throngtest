@@ -77,7 +77,7 @@ The basic workflow of `throngtest` looks like this:
 - The controller splits the selected tests into logical shards. The pool runs those shards with bounded concurrency; a reused isolate can execute several shards one after another.
 - Tests in each shard are executed independently and then aggregated at the `throngtest` level, after which they are provided to `pytest` in such a way that `pytest` has absolutely no idea how they were obtained.
 
-`isolates` controls the pool size and maximum concurrency; the default value is `4`. `tests_per_shard` sets the target number of tests in each logical shard: `0` (the default) creates one shard per isolate, while a positive value creates `ceil(collected_tests / tests_per_shard)` shards. With 700 tests and `tests_per_shard = 10`, that is 70 shards; 707 tests produce 71 shards, and zero collected tests produce no shards. You can also use the settings to control which plugin you authorize to actually execute your commands.
+`isolates` controls the pool size and maximum concurrency; the default value is `4`. `tests_per_shard` sets the target number of tests in each logical shard: `0` (the default, shown as `auto`) creates up to one shard per isolate, while a positive value targets `ceil(collected_tests / tests_per_shard)` shards. With 700 tests and `tests_per_shard = 10`, that is 70 shards; 707 tests produce 71 shards, and zero collected tests produce no shards. You can also use the settings to control which plugin you authorize to actually execute your commands.
 
 The built-in plugin, which is enabled by default and where your test shards are typically executed, is called `directories`. It’s quite simple:
 
@@ -100,7 +100,7 @@ There are several important settings that you can configure when running throngt
 | Setting | CLI option | Default | Meaning |
 | --- | --- | --- | --- |
 | `isolates` | `--isolates` | `4` | Maximum isolate pool size and shard concurrency; a nonnegative integer. `0` disables distribution. |
-| `tests_per_shard` | `--tests-per-shard` | `0` | Target tests in each logical shard. `0` creates one shard per isolate; positive values use `ceil(collected tests / value)`. In `files` mode a file is never split, so a shard may exceed the target. |
+| `tests_per_shard` | `--tests-per-shard` | `0` | Target tests in each logical shard. `0` (shown as `auto`) creates up to one shard per isolate; positive values target `ceil(collected tests / value)` shards. In `files` mode a file is never split, so shard sizes may exceed the target. |
 | `check_fingerprints` | `--check-fingerprints` | `false` | Require identical ordered collections in the controller and isolates. |
 | `backend` | `--backend` | `directories` | Name of an installed throng plugin. `temporary_directory` is accepted as a legacy alias. |
 | `distribution` | `--distribution` | `tests` | Split individual tests or keep each file together (`files`). |
@@ -127,7 +127,7 @@ There are several ways to override the default settings:
 - Using environment variables, which are written in uppercase with the prefix `THRONGTEST_`.
 - By adding parameters to the `[tool.throngtest]` section of the `pyproject.toml` file, located in the project's root directory.
 
-If you set a single parameter in multiple ways, the priority order is as follows: CLI options have the highest priority, followed by environment variables, and then configuration files.
+If you set a single parameter in multiple ways, the priority order is as follows: CLI options have the highest priority, followed by environment variables, and then configuration files. Pytest merges options from its `addopts` setting into the same source as CLI options, so `addopts` also takes precedence over environment variables and `[tool.throngtest]`.
 
 Here's an example of what overriding parameters via the CLI might look like:
 
@@ -199,14 +199,14 @@ needs the agent package installed.
 ## Distribution and execution
 
 The controller collects and selects tests using pytest. It partitions the
-result into `ceil(collected_tests / tests_per_shard)` nonempty shards when
+result into up to `ceil(collected_tests / tests_per_shard)` nonempty shards when
 `tests_per_shard` is positive, or into at most `isolates` shards when it is
 zero. In `tests` mode, tests are assigned in round-robin order. In `files` mode,
 a file is never split between shards: larger files are assigned first to the
-least populated shard, using test counts as the size estimate. A file larger
-than `tests_per_shard` therefore makes its shard larger than the target.
-Original collection order is preserved within each shard. Durations are not
-predicted and work is not reassigned between shards.
+least populated shard, using test counts as the size estimate. Because whole
+files are assigned to shards, shard sizes can exceed the target even when no
+single file does. Original collection order is preserved within each shard.
+Durations are not predicted and work is not reassigned between shards.
 
 The shards are submitted to a pool created by the throng manager. The pool has
 at most `isolates` workers and `reuse=True` keeps one isolate per worker, so
@@ -218,8 +218,8 @@ independently collects and partitions tests; the number of partitions is the
 number of shards actually dispatched. With `check_fingerprints = false` (the
 default), the collections are not compared with the controller, and reports
 retain the identifiers collected inside each isolate. Report completeness is
-still validated against that chunk's assigned subset, including fail-fast
-handling. Empty chunks are not created; if no command executes any tests, the
+still validated against that shard's assigned subset, including fail-fast
+handling. Empty shards are not created; if no shard executes any tests, the
 overall run returns pytest's exit code 5.
 
 Without fingerprint checks, differences in collection order or contents between

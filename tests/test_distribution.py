@@ -25,15 +25,18 @@ def test_shard_count(total: int, tests_per_shard: int, isolates: int, expected: 
     assert shard_count(total, tests_per_shard, isolates) == expected
 
 
-def test_files_distribution_keeps_an_oversized_file_together() -> None:
-    """Treat tests_per_shard as a target when whole files must stay together."""
+def test_files_distribution_treats_tests_per_shard_as_a_target() -> None:
+    """Never split files, so shard count and size can differ from the target."""
     nodes = [f'large.py::test_{index}' for index in range(12)] + ['small.py::test']
-    count = shard_count(len(nodes), 10, 4)
-    shards = partition(nodes, count, 'files')
-    assert count == 2
+    shards = partition(nodes, shard_count(len(nodes), 10, 4), 'files')
     assert sorted(index for shard in shards for index in shard) == list(range(len(nodes)))
     assert sorted(len(shard) for shard in shards) == [1, 12]
     assert any(set(range(12)) <= set(shard) for shard in shards)
+
+    one_file = [f'one.py::test_{index}' for index in range(12)]
+    assert len(partition(one_file, shard_count(12, 5, 4), 'files')) == 1
+    five_files = [f'f{index}.py::test_{item}' for index in range(5) for item in range(4)]
+    assert sorted(len(shard) for shard in partition(five_files, shard_count(20, 10, 4), 'files')) == [8, 12]
 
 
 @pytest.mark.parametrize('mode', ['tests', 'files'])

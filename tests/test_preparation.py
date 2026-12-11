@@ -109,7 +109,7 @@ def test_preparation_runs_once_per_reused_isolate(pytester: pytest.Pytester) -> 
     result.assert_outcomes(passed=3)
 
 
-def test_preparation_failure_stops_commands_and_tests(pytester: pytest.Pytester, backend: str, tmp_path: Path) -> None:
+def test_preparation_failure_stops_shards_and_tests(pytester: pytest.Pytester, backend: str, tmp_path: Path) -> None:
     """Stop on the first preparation failure, retain failure diagnostics, and clean up.
 
     The manager owns preparation now, so successful earlier output is not
@@ -259,9 +259,9 @@ def test_backend_error_infers_preparation_stage_and_retains_result() -> None:
     preparation.__cause__ = NotSuccessfulRunError('Command failed.', failure)
     settings = Settings(_sources=[])
     settings.backend = 'probe'
-    error = backend_error(preparation, 'executing command', 0, settings)
+    error = backend_error(preparation, 'executing shard', 0, settings)
     message = str(error)
-    assert 'command 1 (backend=probe): preparing isolate failed' in message
+    assert 'shard 1 (backend=probe): preparing isolate failed' in message
     assert 'PreparationCommandFailedError' in message
     assert 'NotSuccessfulRunError' in message
     assert 'command return code: 12' in message
@@ -278,7 +278,7 @@ def test_backend_error_retains_preparation_result(returncode: Optional[int], out
     settings = Settings(_sources=[])
     error = backend_error(be, 'preparing isolate', 2, settings)
     message = str(error)
-    assert 'command 3 (backend=directories): preparing isolate failed' in message
+    assert 'shard 3 (backend=directories): preparing isolate failed' in message
     assert 'NotSuccessfulRunError: backend failure' in message
     assert f'command return code: {returncode}' in message
     if output:
@@ -294,9 +294,9 @@ def test_backend_error_preserves_nested_installation_errors(with_result: bool) -
     error = RuntimeError('remote setup failed')
     error.__cause__ = failure
     settings = Settings(_sources=[])
-    worker_error = backend_error(error, 'executing command', 0, settings)
+    worker_error = backend_error(error, 'executing shard', 0, settings)
     message = str(worker_error)
-    assert 'command 1 (backend=directories): installing packages failed' in message
+    assert 'shard 1 (backend=directories): installing packages failed' in message
     assert 'caused by CannotInstallDependencyError: missing dependency' in message
     assert ('command return code: 8' in message) == with_result
     assert ('install stdout' in message) == with_result
@@ -304,7 +304,7 @@ def test_backend_error_preserves_nested_installation_errors(with_result: bool) -
 
 
 def test_backend_error_infers_installation_stage() -> None:
-    """Name installation failures before generic command execution."""
+    """Name installation failures before generic shard execution."""
     settings = Settings(_sources=[])
-    error = backend_error(CannotInstallDependencyError('broken', SimpleRunResult(False, 4)), 'executing command', 1, settings)
-    assert 'command 2 (backend=directories): installing packages failed' in str(error)
+    error = backend_error(CannotInstallDependencyError('broken', SimpleRunResult(False, 4)), 'executing shard', 1, settings)
+    assert 'shard 2 (backend=directories): installing packages failed' in str(error)

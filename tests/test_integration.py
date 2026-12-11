@@ -419,7 +419,7 @@ def test_filterwarnings_error_does_not_break_worker(pytester: pytest.Pytester, b
 
 
 def test_duplicate_nodeids_with_collection_error_count_once(pytester: pytest.Pytester) -> None:
-    """Do not duplicate one controller collection error across commands."""
+    """Do not duplicate one controller collection error across shards."""
     pytester.makepyfile(test_good='def test_ok(): pass', test_broken='raise RuntimeError("boom")')
     result = pytester.runpytest_subprocess(
         '--isolates=2', '--backend=directories', '--keep-duplicates', '--continue-on-collection-errors',
@@ -579,10 +579,10 @@ def test_failfast_does_not_start_later_batch_after_late_failure(pytester: pytest
 
 
 def test_failfast_allows_running_isolate_to_finish_and_removes_copies(pytester: pytest.Pytester, tmp_path: Path) -> None:
-    """Let an already running command finish while still cleaning both isolates.
+    """Let an already running shard finish while still cleaning both isolates.
 
     The failing test waits for the slow test's external start marker before
-    failing. The slow command is then allowed to complete, which is the
+    failing. The slow shard is then allowed to complete, which is the
     documented fast-shutdown behavior. Externally recorded paths verify cleanup.
     """
     pytester.makepyfile(f'''

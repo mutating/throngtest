@@ -123,11 +123,49 @@ def test_plugin_rejects_incompatible_options(pytester: pytest.Pytester, option: 
         plugin.pytest_configure(config)
 
 
-@pytest.mark.parametrize('setting', ['isolates = "two"', 'isolates = true', 'tests_per_shard = "two"', 'tests_per_shard = true'])
-def test_invalid_toml_type(pytester: pytest.Pytester, setting: str) -> None:
-    """Reject TOML counts whose type does not match the setting."""
+@pytest.mark.parametrize('setting', ['isolates = "two"', 'isolates = true', 'tests_per_shard = "two"', 'tests_per_shard = true', 'tests_per_shard = -1'])
+def test_invalid_toml_value(pytester: pytest.Pytester, setting: str) -> None:
+    """Reject TOML counts whose type or value is invalid."""
     pytester.makepyprojecttoml(f'[tool.throngtest]\n{setting}')
     with pytest.raises(pytest.UsageError, match='throngtest:'):
+        read_settings(pytester.parseconfig())
+
+
+@pytest.mark.parametrize('value', ['-1', 'nope'])
+def test_invalid_tests_per_shard_environment(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    """Reject invalid shard targets from the environment source too."""
+    monkeypatch.setenv('THRONGTEST_TESTS_PER_SHARD', value)
+    with pytest.raises(pytest.UsageError, match='throngtest:'):
+        read_settings(pytester.parseconfig())
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows environment variables are case-insensitive')
+def test_case_colliding_environment_is_rejected(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report ambiguous case-insensitive environment names as a usage error."""
+    monkeypatch.setenv('THRONGTEST_TESTS_PER_SHARD', '3')
+    monkeypatch.setenv('Throngtest_Tests_Per_Shard', '4')
+    with pytest.raises(pytest.UsageError, match='capitalized'):
+        read_settings(pytester.parseconfig())
+
+
+@pytest.mark.parametrize('source', ['environment', 'mixed-case-environment', 'toml'])
+def test_removed_commands_setting_is_rejected(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
+    """Fail loudly instead of silently ignoring the replaced setting."""
+    if source == 'environment':
+        monkeypatch.setenv('THRONGTEST_COMMANDS', '3')
+    elif source == 'mixed-case-environment':
+        monkeypatch.setenv('Throngtest_Commands', '3')
+    else:
+        pytester.makepyprojecttoml('[tool.throngtest]\ncommands = 3')
+    with pytest.raises(pytest.UsageError, match=r'commands.*tests_per_shard'):
+        read_settings(pytester.parseconfig())
+
+
+@pytest.mark.parametrize('value', ['"commands"', '5', '[]'])
+def test_invalid_throngtest_table(pytester: pytest.Pytester, value: str) -> None:
+    """Reject a non-table configuration before inspecting its keys."""
+    pytester.makepyprojecttoml('[tool]\nthrongtest = ' + value)
+    with pytest.raises(pytest.UsageError, match=r'\[tool\.throngtest\] must be a table'):
         read_settings(pytester.parseconfig())
 
 

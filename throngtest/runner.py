@@ -49,6 +49,7 @@ VALUE_OPTIONS = frozenset((
     '--cov-fail-under', '--cov-context', '--rsyncdir',
 ))
 CONTROLLER_OPTIONS = frozenset(('--tests-per-shard',))
+OPTIONAL_VALUE_OPTIONS = frozenset(('--cov',))
 PATH_VALUE_OPTIONS = frozenset(('--ignore', '--ignore-glob', '--confcutdir', '--cov', '--cov-config', '-c', '--config-file'))
 
 
@@ -146,14 +147,33 @@ def worker_arguments(config: pytest.Config, root: Path, invocation: Path, direct
     preserve_value = False
     preserve_option = ''
     skip_value = False
+    positional = False
     for argument in config.stash[ARGUMENTS]:
         if skip_value:
             skip_value = False
             continue
+        if positional:
+            arguments.append(relocate(argument, base, invocation, base / directory))
+            continue
+        if preserve_value:
+            if preserve_option not in OPTIONAL_VALUE_OPTIONS or not (argument == '--' or argument.startswith('-')):
+                if preserve_option in PATH_VALUE_OPTIONS:
+                    arguments.append(relocate_path_value(preserve_option, argument, base, invocation, base / directory))
+                else:
+                    arguments.append(argument)
+                preserve_value = False
+                continue
+            preserve_value = False
+        if argument == '--':
+            arguments.append(argument)
+            positional = True
+            continue
         if argument in CONTROLLER_OPTIONS:
+            arguments.extend(('-o', 'addopts='))
             skip_value = True
             continue
         if any(argument.startswith(option + '=') for option in CONTROLLER_OPTIONS):
+            arguments.extend(('-o', 'addopts='))
             continue
         path_option = next((option for option in PATH_VALUE_OPTIONS if argument.startswith(option + '=')), None)
         relocated_argument = argument
@@ -161,16 +181,9 @@ def worker_arguments(config: pytest.Config, root: Path, invocation: Path, direct
             relocated_argument = path_option + '=' + relocate_path_value(path_option, argument[len(path_option) + 1:], base, invocation, base / directory)
         elif argument.startswith('-c') and argument != '-c':
             relocated_argument = '-c' + relocate_path_value('-c', argument[2:], base, invocation, base / directory)
-        if preserve_value:
-            if preserve_option in PATH_VALUE_OPTIONS:
-                arguments.append(relocate_path_value(preserve_option, argument, base, invocation, base / directory))
-            else:
-                arguments.append(argument)
-            preserve_value = False
-        else:
-            arguments.append(relocate(relocated_argument, base, invocation, base / directory))
-            preserve_value = argument in VALUE_OPTIONS
-            preserve_option = argument
+        arguments.append(relocate(relocated_argument, base, invocation, base / directory))
+        preserve_value = argument in VALUE_OPTIONS
+        preserve_option = argument
     return insert_before_separator(arguments, ['--rootdir', os.path.relpath(root, base / directory)])
 
 
@@ -256,7 +269,7 @@ def exception_detail(error: BaseException, top: bool = True) -> str:
     return '\n'.join(lines)
 
 
-def backend_error(error: Exception, stage: str, command: Optional[int], settings: Settings) -> WorkerError:
+def backend_error(error: Exception, stage: str, shard: Optional[int], settings: Settings) -> WorkerError:
     """Keep pool phase and exception chain visible in pytest's final exit."""
     cause = cast(Optional[BaseException], error)
     while cause is not None:
@@ -267,7 +280,7 @@ def backend_error(error: Exception, stage: str, command: Optional[int], settings
             stage = 'preparing isolate'
             break
         cause = cause.__cause__
-    location = f'command {command + 1}' if command is not None else 'pool'
+    location = f'shard {shard + 1}' if shard is not None else 'pool'
     return WorkerError(f'{location} (backend={settings.backend}): {stage} failed: {exception_detail(error)}', exitcode=error.exitcode if isinstance(error, WorkerError) else 3)
 
 
@@ -580,7 +593,7 @@ class Runner:
         scheduler = session.config.stash.get(NESTED_DIST, 'no')
         if session.config.stash.get(NESTED, False) and scheduler in ('loadfile', 'loadscope', 'loadgroup'):
             if any(len(chunk) != len({nodeids[index] for index in chunk}) for chunk in chunks):
-                raise pytest.UsageError(f'throngtest: --keep-duplicates is not supported with nested --dist={scheduler} in one command')
+                raise pytest.UsageError(f'throngtest: --keep-duplicates is not supported with nested --dist={scheduler} in one shard')
         collection_fingerprint = fingerprint(nodeids) if self.settings.check_fingerprints else None
         shared_coverage = shared_local_coverage(self.settings.backend)
         enabled, targets, configurations = coverage_plan(session.config, self.settings.backend, snapshot_root)
@@ -588,7 +601,7 @@ class Runner:
         jobs = build_jobs(requests, self.settings.python, bool(enabled))
         pool_size = min(self.settings.isolates, len(chunks))
         completed = 0
-        next_command = 0
+        next_shard = 0
         preserve_collect_duplicates = len(nodeids) != len(set(nodeids))
         seen_collect_reports: Dict[str, int] = Counter(repr((nodeid, 'failed')) for nodeid in self.collected_errors)
         try:
@@ -616,7 +629,7 @@ class Runner:
                     raise backend_error(error, 'creating pool', 0, self.settings) from error
                 try:
                     for start in range(0, len(jobs), pool_size):
-                        next_command = start
+                        next_shard = start
                         for offset, results in enumerate(pool.run_many(jobs[start:start + pool_size])):
                             index = start + offset
                             try:
@@ -636,11 +649,11 @@ class Runner:
                             except (pytest.exit.Exception, pytest.fail.Exception):
                                 raise
                             except WorkerError as error:
-                                raise WorkerError(f'command {index + 1} (backend={self.settings.backend}): {error}', exitcode=error.exitcode) from error
+                                raise WorkerError(f'shard {index + 1} (backend={self.settings.backend}): {error}', exitcode=error.exitcode) from error
                             except Exception as error:  # Third-party plugins may raise their own exception types.
-                                raise WorkerError(f'command {index + 1}: {error}') from error
+                                raise WorkerError(f'shard {index + 1}: {error}') from error
                             completed += len(cast(List[str], response['finished']))
-                            next_command = index + 1
+                            next_shard = index + 1
                             if session.shouldfail:
                                 raise session.Failed(session.shouldfail)
                             if session.shouldstop:
@@ -650,7 +663,7 @@ class Runner:
                 except WorkerError:
                     raise
                 except Exception as error:
-                    raise backend_error(error, 'executing command', next_command, self.settings) from error
+                    raise backend_error(error, 'executing shard', next_shard, self.settings) from error
         except WorkerError as error:
             pytest.exit(f'throngtest: {error}', returncode=error.exitcode)
         except (KeyboardInterrupt, SystemExit, pytest.exit.Exception, pytest.fail.Exception, pytest.UsageError, session.Failed):

@@ -87,8 +87,8 @@ def test_worker_serializes_reports_and_warnings() -> None:
     assert worker.warnings[0]['category'] == 'UserWarning'
 
 
-def test_worker_selects_its_command_and_records_collection_errors() -> None:
-    """Apply the command slice and retain failed collect reports."""
+def test_worker_selects_its_shard_and_records_collection_errors() -> None:
+    """Apply the shard slice and retain failed collect reports."""
     worker = Worker(Request([], None, 2, 'tests', 0, 'marker:', '.'), '/tmp')
     session = cast(pytest.Session, SimpleNamespace(
         config=SimpleNamespace(getoption=lambda _name, **_kwargs: False),
@@ -174,7 +174,7 @@ def test_suspend_disables_outer_xdist_and_loadgroup_keeps_plugins() -> None:
 
 
 def test_shard_finish_writes_assignment_manifest(tmp_path: Path) -> None:
-    """Publish the selected command and its xdist-worker node IDs."""
+    """Publish the selected shard and its xdist-worker node IDs."""
     manifest = tmp_path / 'manifest'
     config = SimpleNamespace(
         workerinput={'throngtest_manifest': str(manifest)},
@@ -245,7 +245,7 @@ def test_worker_main_reports_collection_payload(monkeypatch: pytest.MonkeyPatch,
 
 
 def test_worker_main_maps_empty_assignment_to_ok(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Treat an intentionally empty command as pytest's successful no-tests run."""
+    """Treat an intentionally empty shard as pytest's successful no-tests run."""
     class FakeWorker:
         def __init__(self, _request: Request, _basetemp: str) -> None:
             self.parallel = False
