@@ -730,7 +730,8 @@ def test_python_coverage_traces_subprocesses_in_worker(pytester: pytest.Pytester
         import coverage
         coverage.process_startup()
     ''')
-    pytester.makefile('.toml', pyproject=f'[tool.coverage.run]\nsource = ["{pytester.path}"]\nbranch = true\nparallel = true\n')
+    source = json.dumps(str(pytester.path))
+    pytester.makefile('.toml', pyproject=f'[tool.coverage.run]\nsource = [{source}]\nbranch = true\nparallel = true\n')
     environment = dict(os.environ)
     environment.pop('COVERAGE_PROCESS_START', None)
     environment.pop('COVERAGE_FILE', None)

@@ -206,11 +206,12 @@ def test_worker_arguments_relocate_attached_config_and_outside_paths(pytester: p
     config = pytester.parseconfig('--isolates=0')
     config.stash[ARGUMENTS] = ['-c' + str(config_file), '--confcutdir', 'outside.ini', '--ignore', str(outside)]
     arguments = worker_arguments(config, root, tmp_path, Path())
+    expected_outside = os.path.join('..', 'outside.ini')
     assert '-cpytest.ini' in arguments
-    assert arguments[arguments.index('--confcutdir') + 1] == '../outside.ini'
+    assert arguments[arguments.index('--confcutdir') + 1] == expected_outside
     assert arguments[arguments.index('--ignore') + 1] == str(outside)
     assert relocate_path_value('--ignore', str(outside), root, tmp_path, root) == str(outside)
-    assert relocate_path_value('--confcutdir', 'outside.ini', root, tmp_path, root) == '../outside.ini'
+    assert relocate_path_value('--confcutdir', 'outside.ini', root, tmp_path, root) == expected_outside
 
 
 def test_build_requests_describes_each_shard() -> None:
