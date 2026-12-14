@@ -581,6 +581,7 @@ def test_export_failure_is_reported() -> None:
         interpret_result(request, results, Path.cwd())
 
 
+@pytest.mark.usefixtures('isolated_coverage')
 def test_pytest_cov_exitfirst_keeps_test_failure(pytester: pytest.Pytester) -> None:
     """Do not turn a pytest-cov --exitfirst test failure into an internal error."""
     pytester.makepyfile('''

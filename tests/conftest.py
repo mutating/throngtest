@@ -30,6 +30,13 @@ def real_pip(monkeypatch: pytest.MonkeyPatch, stub_pip: str) -> None:
     monkeypatch.setenv('PYTEST_PLUGINS', stub_pip)
 
 
+@pytest.fixture
+def isolated_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep nested coverage tools out of the outer controller's data file."""
+    monkeypatch.delenv('COVERAGE_PROCESS_START', raising=False)
+    monkeypatch.delenv('COVERAGE_FILE', raising=False)
+
+
 @pytest.fixture(autouse=True)
 def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in os.environ:

@@ -362,6 +362,7 @@ def test_absolute_ignore_and_deselect_paths_are_relocated(pytester: pytest.Pytes
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.usefixtures('isolated_coverage')
 def test_snapshot_includes_invocation_when_rootdir_is_subdirectory(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
     """Copy the launch directory even when pytest's rootdir is below it."""
     pytester.makeini('[pytest]')

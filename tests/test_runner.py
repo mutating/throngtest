@@ -328,6 +328,15 @@ def test_interpret_result_rejects_exit_code_mismatch() -> None:
         interpret_result(request, [result], Path.cwd())
 
 
+def test_interpret_result_reports_generic_worker_failure() -> None:
+    """Report a non-collection worker failure without a collection diagnostic."""
+    request = Request([], None, 1, 'tests', 0, 'marker:', '.')
+    data = {'version': 1, 'exitcode': 4, 'error': 'boom'}
+    result = SimpleNamespace(stdout='marker:' + encode(data), stderr='', returncode=4)
+    with pytest.raises(WorkerError, match='worker exited with code 4: boom'):
+        interpret_result(request, [result], Path.cwd())
+
+
 def test_interpret_result_collection_diagnostic_retains_output_without_payload() -> None:
     """Show collection changes and process output without exposing the encoded response."""
     request = Request([], None, 1, 'tests', 0, 'marker:', '.')
@@ -580,6 +589,12 @@ def test_finished_tests_allow_interrupted_prefix(session: pytest.Session) -> Non
     assert finished_tests(session, {'exitcode': 2, 'finished': ['test.py::test_a']}, ['test.py::test_a', 'test.py::test_b'], False) == ['test.py::test_a']
 
 
+def test_finished_tests_reject_nonprefix_interrupt(session: pytest.Session) -> None:
+    """Reject an interrupted result that skipped an earlier assigned test."""
+    with pytest.raises(WorkerError, match='exactly once'):
+        finished_tests(session, {'exitcode': 2, 'finished': ['test.py::test_b']}, ['test.py::test_a', 'test.py::test_b'], False)
+
+
 def test_runner_rejects_duplicate_nodeids_with_nested_scheduler(pytester: pytest.Pytester) -> None:
     """Reject collapsing xdist schedulers before dispatching duplicate IDs."""
     config = pytester.parseconfigure()
@@ -741,9 +756,12 @@ class FakeManager:
         return FakePool(self.record, self.session, self.fail_after, self.stop_after, self.cleanup_error)
 
 
-def run_session(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, record: Dict[str, object], fail_after: int = -1, stop_after: int = -1, check_fingerprints: bool = False, isolates: int = 2, tests_per_shard: int = 1, python: str = '', cleanup_error: Optional[Exception] = None, invocation: Optional[Path] = None) -> None:  # noqa: PLR0913
+def run_session(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, record: Dict[str, object], fail_after: int = -1, stop_after: int = -1, check_fingerprints: bool = False, isolates: int = 2, tests_per_shard: int = 1, python: str = '', cleanup_error: Optional[Exception] = None, invocation: Optional[Path] = None, nested_dist: Optional[str] = None) -> None:  # noqa: PLR0913
     config = pytester.parseconfigure()
     config.invocation_params = SimpleNamespace(dir=invocation or pytester.path)  # type: ignore[attr-defined, assignment]
+    if nested_dist is not None:
+        config.stash[NESTED] = True
+        config.stash[NESTED_DIST] = nested_dist
     session = pytest.Session.from_config(config)
     nodeids = [f'test.py::test_{index}' for index in range(3)]
     session.items = [cast(pytest.Item, SimpleNamespace(nodeid=nodeid)) for nodeid in nodeids]
@@ -793,6 +811,13 @@ def test_runner_handles_invocation_outside_root(pytester: pytest.Pytester, monke
     record: Dict[str, object] = {}
     run_session(pytester, monkeypatch, record, isolates=1, tests_per_shard=10, invocation=tmp_path)
     assert len(cast(List[List[str]], record['jobs'])) == 1
+
+
+def test_runner_allows_unique_nodeids_with_nested_scheduler(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dispatch unique node IDs even when a collapsing nested scheduler is active."""
+    record: Dict[str, object] = {}
+    run_session(pytester, monkeypatch, record, nested_dist='loadfile')
+    assert len(cast(List[List[str]], record['jobs'])) == 3
 
 
 def test_runner_uses_auto_shard_count_without_a_per_shard_target(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:

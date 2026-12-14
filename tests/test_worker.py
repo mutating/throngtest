@@ -84,7 +84,19 @@ def test_worker_serializes_reports_and_warnings() -> None:
         cast(warnings.WarningMessage, SimpleNamespace(message='w', category=UserWarning, filename='f', lineno=1)),
         when='runtest', nodeid='test.py::a',
     )
+    worker.pytest_warning_recorded(
+        cast(warnings.WarningMessage, SimpleNamespace(message='ignored', category=UserWarning, filename='f', lineno=1)),
+        when='collect', nodeid='test.py::a',
+    )
     assert worker.warnings[0]['category'] == 'UserWarning'
+    assert len(worker.warnings) == 1
+
+
+def test_worker_sessionstart_without_terminal_reporter() -> None:
+    """Leave session startup alone when the terminal reporter is absent."""
+    worker = Worker(Request([], None, 1, 'tests', 0, 'marker:', '.'), '/tmp')
+    config = SimpleNamespace(pluginmanager=SimpleNamespace(get_plugin=lambda _name: None))
+    worker.pytest_sessionstart(cast(pytest.Session, SimpleNamespace(config=config)))
 
 
 def test_worker_selects_its_shard_and_records_collection_errors() -> None:
