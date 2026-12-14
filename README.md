@@ -46,10 +46,10 @@ Now `throngtest` will be used automatically whenever you run `pytest`. You don't
 pytest
 ============================= test session starts ==============================
 platform darwin -- Python 3.14.3, pytest-9.1.1, pluggy-1.6.0
-rootdir: /Users/pomponchik/Desktop/Projects/pytest-throng/test-project
+rootdir: /Users/pomponchik/Desktop/Projects/throngtest/test-project
 configfile: pytest.ini
 testpaths: tests
-plugins: throngtest-0.0.3
+plugins: throngtest-0.0.4
 throngtest: 4 isolates, tests_per_shard=auto, backend=directories, distribution=tests
 collected 6 items
 
@@ -77,7 +77,7 @@ The basic workflow of `throngtest` looks like this:
 - The controller splits the selected tests into logical shards. The pool runs those shards with bounded concurrency; a reused isolate can execute several shards one after another.
 - Tests in each shard are executed independently and then aggregated at the `throngtest` level, after which they are provided to `pytest` in such a way that `pytest` has absolutely no idea how they were obtained.
 
-`isolates` controls the pool size and maximum concurrency; the default value is `4`. `tests_per_shard` sets the target number of tests in each logical shard: `0` (the default, shown as `auto`) creates up to one shard per isolate, while a positive value targets `ceil(collected_tests / tests_per_shard)` shards. With 700 tests and `tests_per_shard = 10`, that is 70 shards; 707 tests produce 71 shards, and zero collected tests produce no shards. You can also use the settings to control which plugin you authorize to actually execute your commands.
+`isolates` controls the pool size and maximum concurrency; the default value is `4`. `tests_per_shard` sets the target number of tests in each logical shard: `0` (the default, shown as `auto`) creates up to one shard per isolate, while a positive value targets `ceil(collected_tests / tests_per_shard)` shards. With the default `distribution = tests`, 700 tests and `tests_per_shard = 10` give 70 shards; 707 tests produce 71 shards, and zero collected tests produce no shards. You can also use the settings to control which plugin you authorize to actually execute your commands.
 
 The built-in plugin, which is enabled by default and where your test shards are typically executed, is called `directories`. It’s quite simple:
 
@@ -100,7 +100,7 @@ There are several important settings that you can configure when running throngt
 | Setting | CLI option | Default | Meaning |
 | --- | --- | --- | --- |
 | `isolates` | `--isolates` | `4` | Maximum isolate pool size and shard concurrency; a nonnegative integer. `0` disables distribution. |
-| `tests_per_shard` | `--tests-per-shard` | `0` | Target tests in each logical shard. `0` (shown as `auto`) creates up to one shard per isolate; positive values target `ceil(collected tests / value)` shards. In `files` mode a file is never split, so shard sizes may exceed the target. |
+| `tests_per_shard` | `--tests-per-shard` | `0` | Target tests in each logical shard; a nonnegative integer. `0` (shown as `auto`) creates up to one shard per isolate; positive values target `ceil(collected tests / value)` shards. In `files` mode a file is never split, so shard sizes may exceed the target. |
 | `check_fingerprints` | `--check-fingerprints` | `false` | Require identical ordered collections in the controller and isolates. |
 | `backend` | `--backend` | `directories` | Name of an installed throng plugin. `temporary_directory` is accepted as a legacy alias. |
 | `distribution` | `--distribution` | `tests` | Split individual tests or keep each file together (`files`). |
@@ -233,7 +233,8 @@ in parameter IDs that change when the project is copied. These are diagnostic
 suggestions, not an automatic determination of the cause. It then reports both
 selected-test counts and a unified diff of the ordered test identifiers (`-` for the controller, `+` for
 the isolate). The diff includes parameter IDs, preserves duplicates, and is
-limited to 100 lines with an explicit truncation notice for larger differences.
+limited to 100 lines, with an explicit truncation notice appended for larger
+differences.
 
 The built-in backends have different guarantees:
 
@@ -261,8 +262,9 @@ python -m pip install pytest-xdist
 pytest --isolates=2 -n 4 --dist=load
 ```
 
-Throngtest partitions the tests between up to two logical shards. Each
-shard runs in an isolate, and the pool has at most two workers. The isolate
+With the default `tests_per_shard = 0`, Throngtest partitions the tests between
+up to two logical shards. Each shard runs in an isolate, and the pool has at
+most two workers. The isolate
 runs its preparation once, then starts its own xdist controller with four local
 workers. Xdist distributes only that shard's subset. The example can execute
 up to eight tests concurrently with `directories`; the `local` backend still
