@@ -269,6 +269,38 @@ def test_worker_main_maps_empty_assignment_to_ok(monkeypatch: pytest.MonkeyPatch
     assert caught.value.code == pytest.ExitCode.OK
 
 
+def test_worker_main_maps_keyboard_interrupt_to_interrupted(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Turn an interrupt raised by pytest.main into an interrupted response."""
+    class FakeWorker:
+        def __init__(self, _request: Request, _basetemp: str) -> None:
+            self.parallel = False
+            self.error = ''
+            self.reports: List[Dict[str, object]] = []
+            self.collection = None
+            self.assigned = None
+            self.warnings: List[Dict[str, object]] = []
+            self.crashed = False
+            self.names: Dict[str, str] = {}
+            self.finished: List[str] = []
+            self.collect_reports: List[Dict[str, object]] = []
+            self.nested_errors: List[str] = []
+            self.config = None
+
+    request = Request([], None, 1, 'tests', 0, 'marker:', '.')
+
+    def interrupt(*_args: object, **_kwargs: object) -> pytest.ExitCode:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr('throngtest.worker.Worker', FakeWorker)
+    monkeypatch.setattr(pytest, 'main', interrupt)
+    with pytest.raises(SystemExit) as caught:
+        worker_main(request.pack())
+    assert caught.value.code == pytest.ExitCode.INTERRUPTED
+    response = read_response(capsys.readouterr().out, request.marker)
+    assert response['exitcode'] == pytest.ExitCode.INTERRUPTED
+    assert 'KeyboardInterrupt' in cast(str, response['error'])
+
+
 def test_worker_main_keeps_collection_status_with_continue(monkeypatch: pytest.MonkeyPatch) -> None:
     """Do not replace collection errors with an interrupt when continuation is enabled."""
     class FakeWorker:

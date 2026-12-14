@@ -28,6 +28,7 @@ from throngtest.runner import (
     interpret_result,
     python_environment,
     relocate,
+    relocate_path_value,
     replay,
     replay_collect_reports,
     replay_nested_errors,
@@ -192,6 +193,24 @@ def test_worker_arguments_relocate_path_option_values(pytester: pytest.Pytester,
     assert 'test_*.py' in ' '.join(arguments)
     assert '--ignore-glob=relative/*.py' in arguments
     assert arguments[arguments.index('-m') + 1] == 'slow'
+
+
+def test_worker_arguments_relocate_attached_config_and_outside_paths(pytester: pytest.Pytester, tmp_path: Path) -> None:
+    """Relocate attached -c paths and retain path values outside the project root."""
+    root = tmp_path / 'project'
+    root.mkdir()
+    config_file = root / 'pytest.ini'
+    config_file.touch()
+    outside = tmp_path / 'outside.ini'
+    outside.touch()
+    config = pytester.parseconfig('--isolates=0')
+    config.stash[ARGUMENTS] = ['-c' + str(config_file), '--confcutdir', 'outside.ini', '--ignore', str(outside)]
+    arguments = worker_arguments(config, root, tmp_path, Path())
+    assert '-cpytest.ini' in arguments
+    assert arguments[arguments.index('--confcutdir') + 1] == '../outside.ini'
+    assert arguments[arguments.index('--ignore') + 1] == str(outside)
+    assert relocate_path_value('--ignore', str(outside), root, tmp_path, root) == str(outside)
+    assert relocate_path_value('--confcutdir', 'outside.ini', root, tmp_path, root) == '../outside.ini'
 
 
 def test_build_requests_describes_each_shard() -> None:
@@ -1081,6 +1100,44 @@ def test_runner_reports_interrupted_worker(pytester: pytest.Pytester, monkeypatc
     with pytest.raises(pytest.exit.Exception) as caught:
         Runner(settings).pytest_runtestloop(session)
     assert caught.value.returncode == 2
+
+
+def test_runner_reports_worker_exit_five_with_nested_errors(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preserve exit code 5 and nested xdist diagnostics from an empty shard."""
+    config = pytester.parseconfigure()
+    session = pytest.Session.from_config(config)
+    session.items = [cast(pytest.Item, SimpleNamespace(nodeid='test.py::test_a'))]
+    config.stash[ARGUMENTS] = []
+
+    class EmptyPool(FakePool):
+        def run_many(self, jobs: List[List[str]]):
+            self.record['jobs'] = jobs
+            for job in jobs:
+                request = Request.unpack(shlex.split(job[0])[-1])
+                response = {
+                    'version': 1, 'exitcode': 5, 'finished': [], 'assigned': [],
+                    'reports': [], 'nested_errors': ['node failed'],
+                }
+                yield [SimpleRunResult(True, 5, request.marker + encode(response), '')]
+
+    class EmptyManager(FakeManager):
+        def pool(self, **kwargs: object) -> FakePool:
+            self.record['pool'] = kwargs
+            return EmptyPool(self.record, self.session)
+
+    def factory(path: Path, exclude: List[str], prepare: List[str], packages: List[str]) -> Dict[str, FakeManager]:  # noqa: ARG001
+        return {'probe': EmptyManager({}, session)}
+
+    monkeypatch.setattr('throngtest.runner.throng', factory)
+    monkeypatch.setattr('throngtest.runner.coverage_plan', lambda *_args: ([], None, None))
+    settings = Settings(_sources=[])
+    settings.isolates = 1
+    settings.backend = 'probe'
+    settings.check_fingerprints = True
+    with pytest.raises(pytest.exit.Exception) as caught:
+        Runner(settings).pytest_runtestloop(session)
+    assert caught.value.returncode == 5
+    assert 'worker exited with code 5: node failed' in str(caught.value)
 
 
 def test_runner_keeps_no_tests_exit_code_when_no_shard_reports(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
