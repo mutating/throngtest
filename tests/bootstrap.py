@@ -10,8 +10,14 @@ from throng.extensions.directories.isolate import DirectoriesIsolate
 from throng.extensions.local.isolate import LocalIsolate
 
 
-def installed_runtime(original: Callable[..., RunResultProtocol]) -> Callable[..., RunResultProtocol]:
-    def run(isolate: AbstractIsolate, command: str, token: AbstractToken = DefaultToken()) -> RunResultProtocol:  # noqa: B008
+def installed_runtime(
+    original: Callable[..., RunResultProtocol],
+) -> Callable[..., RunResultProtocol]:
+    def run(
+        isolate: AbstractIsolate,
+        command: str,
+        token: AbstractToken = DefaultToken(),  # noqa: B008
+    ) -> RunResultProtocol:
         if command in ('pip install pytest', 'pip install throngtest'):
             return SimpleRunResult(True, 0)
         return original(isolate, command, token=token)

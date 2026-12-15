@@ -17,26 +17,40 @@ def fingerprint(nodeids: Sequence[str]) -> str:
 
 
 def collection_difference(expected: Sequence[str], actual: Sequence[str]) -> str:
-    difference = list(islice(unified_diff(expected, actual, fromfile='controller', tofile='isolate', n=2, lineterm=''), 101))
+    difference = list(
+        islice(
+            unified_diff(
+                expected,
+                actual,
+                fromfile='controller',
+                tofile='isolate',
+                n=2,
+                lineterm='',
+            ),
+            101,
+        )
+    )
     if len(difference) > 100:
         difference[-1] = '... collection diff truncated after 100 lines'
-    return '\n'.join([
-        'test collection differs between the controller and the isolate',
-        'Possible causes to check:',
-        '  * Test files were added, removed, or excluded from the isolate snapshot;',
-        '    preparation commands may generate or change files.',
-        '  * Parametrization or parameter IDs depend on environment variables, files,',
-        '    external data, random values, or the current time.',
-        '  * Collection order is unstable, for example parameters come from a set.',
-        '  * Test selection differs: check -k, -m, addopts, configuration,',
-        '    and installed plugins or dependencies.',
-        '  * Absolute paths in parameter IDs change when the project is copied',
-        '    to a different directory, even if the tests are otherwise equivalent.',
-        '',
-        f'controller: {len(expected)} selected tests',
-        f'isolate: {len(actual)} selected tests',
-        *difference,
-    ])
+    return '\n'.join(
+        [
+            'test collection differs between the controller and the isolate',
+            'Possible causes to check:',
+            '  * Test files were added, removed, or excluded from the isolate snapshot;',
+            '    preparation commands may generate or change files.',
+            '  * Parametrization or parameter IDs depend on environment variables, files,',
+            '    external data, random values, or the current time.',
+            '  * Collection order is unstable, for example parameters come from a set.',
+            '  * Test selection differs: check -k, -m, addopts, configuration,',
+            '    and installed plugins or dependencies.',
+            '  * Absolute paths in parameter IDs change when the project is copied',
+            '    to a different directory, even if the tests are otherwise equivalent.',
+            '',
+            f'controller: {len(expected)} selected tests',
+            f'isolate: {len(actual)} selected tests',
+            *difference,
+        ]
+    )
 
 
 def shard_count(total: int, tests_per_shard: int, isolates: int) -> int:

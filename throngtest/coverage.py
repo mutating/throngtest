@@ -19,12 +19,14 @@ class CoverageAgent(ABC):
     """Adapt one coverage provider to the isolate lifecycle."""
 
     @abstractmethod
-    def active(self, config: pytest.Config) -> bool:
-        ...  # pragma: no cover - abstract signature.
+    def active(
+        self, config: pytest.Config
+    ) -> bool: ...  # pragma: no cover - abstract signature.
 
     @abstractmethod
-    def start_worker(self, marker: str, configuration: Dict[str, object], root: Path) -> None:
-        ...  # pragma: no cover - abstract signature.
+    def start_worker(
+        self, marker: str, configuration: Dict[str, object], root: Path
+    ) -> None: ...  # pragma: no cover - abstract signature.
 
     def configuration(self, _root: Path) -> Dict[str, object]:
         """Return JSON-safe settings needed by this agent in an isolate."""
@@ -35,14 +37,18 @@ class CoverageAgent(ABC):
         return []
 
     @abstractmethod
-    def stop_worker(self) -> None:
-        ...  # pragma: no cover - abstract signature.
+    def stop_worker(self) -> None: ...  # pragma: no cover - abstract signature.
 
     def data_file(self) -> str:
         """Return the provider's configured coverage data file in this process."""
         from coverage import Coverage  # noqa: PLC0415
+
         current = Coverage.current()
-        return str(current.config.data_file if current is not None else Coverage().config.data_file)
+        return str(
+            current.config.data_file
+            if current is not None
+            else Coverage().config.data_file
+        )
 
 
 @slot(entrypoint_group='throngtest.coverage')
@@ -62,12 +68,15 @@ class PythonCoverageAgent(CoverageAgent):
             from coverage import Coverage  # noqa: PLC0415
         except ImportError:
             return False
-        cov_source = cast(Optional[List[str]], config.getoption('cov_source', default=None))
+        cov_source = cast(
+            Optional[List[str]], config.getoption('cov_source', default=None)
+        )
         no_cov = cast(bool, config.getoption('no_cov', default=False))
         return Coverage.current() is not None and (not bool(cov_source) or no_cov)
 
     def configuration(self, root: Path) -> Dict[str, object]:
         from coverage import Coverage  # noqa: PLC0415
+
         current = Coverage.current()
         assert current is not None
         filename = current.config.config_file
@@ -80,29 +89,45 @@ class PythonCoverageAgent(CoverageAgent):
             'root': str(root),
         }
 
-    def start_worker(self, marker: str, configuration: Dict[str, object], root: Path) -> None:
+    def start_worker(
+        self, marker: str, configuration: Dict[str, object], root: Path
+    ) -> None:
         from coverage import Coverage  # noqa: PLC0415
+
         if Coverage.current() is None:
-            os.environ['COVERAGE_FILE'] = str((root / worker_data_file(marker)).resolve())
+            os.environ['COVERAGE_FILE'] = str(
+                (root / worker_data_file(marker)).resolve()
+            )
             contents = cast(str, configuration.get('text', ''))
             original_source = cast(Optional[List[str]], configuration.get('source'))
             source = original_source
             controller_root = cast(str, configuration.get('root', ''))
             if controller_root and original_source:
-                controller_path = PureWindowsPath(controller_root) if '\\' in controller_root or ':' in controller_root else PurePosixPath(controller_root)
+                controller_path = (
+                    PureWindowsPath(controller_root)
+                    if '\\' in controller_root or ':' in controller_root
+                    else PurePosixPath(controller_root)
+                )
 
                 def map_source(value: str) -> str:
                     try:
-                        relative = type(controller_path)(value).relative_to(controller_path)
+                        relative = type(controller_path)(value).relative_to(
+                            controller_path
+                        )
                     except ValueError:
                         return value
                     return str(root.joinpath(*relative.parts))
 
                 source = [map_source(value) for value in original_source]
-            absolute_source = bool(original_source and any(Path(value).is_absolute() for value in original_source))
+            absolute_source = bool(
+                original_source
+                and any(Path(value).is_absolute() for value in original_source)
+            )
             if contents or absolute_source:
                 if absolute_source and source is not None:
-                    contents = '[run]\nsource =\n' + ''.join(f'    {value}\n' for value in source)
+                    contents = '[run]\nsource =\n' + ''.join(
+                        f'    {value}\n' for value in source
+                    )
                     branch = cast(Optional[bool], configuration.get('branch'))
                     if branch is not None:
                         contents += f'branch = {branch}\n'
@@ -110,7 +135,9 @@ class PythonCoverageAgent(CoverageAgent):
                     suffix = '.coveragerc'
                 else:
                     suffix = cast(str, configuration.get('suffix', ''))
-                self.config_path = Path('.throngtest-coverage-config-' + marker.rstrip(':') + suffix)
+                self.config_path = Path(
+                    '.throngtest-coverage-config-' + marker.rstrip(':') + suffix
+                )
                 self.config_path.write_text(contents)
                 os.environ['COVERAGE_PROCESS_START'] = str(self.config_path.resolve())
             self.started = Coverage(
@@ -136,13 +163,19 @@ class PytestCovAgent(CoverageAgent):
         self.worker_file: Optional[str] = None
 
     def active(self, config: pytest.Config) -> bool:
-        return bool(cast(Optional[List[str]], config.getoption('cov_source', default=None))) and not cast(bool, config.getoption('no_cov', default=False))
+        return bool(
+            cast(Optional[List[str]], config.getoption('cov_source', default=None))
+        ) and not cast(bool, config.getoption('no_cov', default=False))
 
-    def start_worker(self, marker: str, _configuration: Dict[str, object], _root: Path) -> None:
+    def start_worker(
+        self, marker: str, _configuration: Dict[str, object], _root: Path
+    ) -> None:
         # pytest-cov 6 and earlier starts a subprocess tracer before this
         # module runs. Stop it before selecting a per-isolate data file.
         try:
-            cleanup = cast(Callable[[], None], import_module('pytest_cov.embed').cleanup)
+            cleanup = cast(
+                Callable[[], None], import_module('pytest_cov.embed').cleanup
+            )
         except (ImportError, AttributeError):
             pass
         else:

@@ -38,26 +38,88 @@ from throngtest.protocol import (
 from throngtest.settings import ARGUMENTS, Settings
 from throngtest.xdist import NESTED, NESTED_DIST
 
-VALUE_OPTIONS = frozenset((
-    '--isolates', '--tests-per-shard', '--backend', '--distribution', '--python', '--exclude', '--preparation', '--packages',
-    '-k', '--keyword', '-m', '--marker', '-c', '--config-file', '-o', '--override-ini', '-p', '--plugin',
-    '-W', '--pythonwarnings', '-n', '--numprocesses', '--dist', '--tx', '--px', '--max-worker-restart',
-    '--basetemp', '--junitxml', '--junit-prefix', '--ignore', '--ignore-glob', '--deselect',
-    '--confcutdir', '--maxfail', '--tb', '--capture', '--import-mode', '--color', '--code-highlight',
-    '--log-level', '--log-format', '--log-date-format', '--log-file', '--log-file-level',
-    '--log-file-format', '--log-file-date-format', '--cov', '--cov-report', '--cov-config',
-    '--cov-fail-under', '--cov-context', '--rsyncdir',
-))
+VALUE_OPTIONS = frozenset(
+    (
+        '--isolates',
+        '--tests-per-shard',
+        '--backend',
+        '--distribution',
+        '--python',
+        '--exclude',
+        '--preparation',
+        '--packages',
+        '-k',
+        '--keyword',
+        '-m',
+        '--marker',
+        '-c',
+        '--config-file',
+        '-o',
+        '--override-ini',
+        '-p',
+        '--plugin',
+        '-W',
+        '--pythonwarnings',
+        '-n',
+        '--numprocesses',
+        '--dist',
+        '--tx',
+        '--px',
+        '--max-worker-restart',
+        '--basetemp',
+        '--junitxml',
+        '--junit-prefix',
+        '--ignore',
+        '--ignore-glob',
+        '--deselect',
+        '--confcutdir',
+        '--maxfail',
+        '--tb',
+        '--capture',
+        '--import-mode',
+        '--color',
+        '--code-highlight',
+        '--log-level',
+        '--log-format',
+        '--log-date-format',
+        '--log-file',
+        '--log-file-level',
+        '--log-file-format',
+        '--log-file-date-format',
+        '--cov',
+        '--cov-report',
+        '--cov-config',
+        '--cov-fail-under',
+        '--cov-context',
+        '--rsyncdir',
+    )
+)
 CONTROLLER_OPTIONS = frozenset(('--tests-per-shard',))
 OPTIONAL_VALUE_OPTIONS = frozenset(('--cov',))
-PATH_VALUE_OPTIONS = frozenset(('--ignore', '--ignore-glob', '--confcutdir', '--cov', '--cov-config', '-c', '--config-file'))
+PATH_VALUE_OPTIONS = frozenset(
+    (
+        '--ignore',
+        '--ignore-glob',
+        '--confcutdir',
+        '--cov',
+        '--cov-config',
+        '-c',
+        '--config-file',
+    )
+)
 
 
 def relocate(argument: str, root: Path, invocation: Path, directory: Path) -> str:
     """Relocate project paths without interpreting pytest's other arguments."""
-    if not argument or argument.partition('=')[0] in VALUE_OPTIONS or (argument.startswith('-') and '=' not in argument):
+    if (
+        not argument
+        or argument.partition('=')[0] in VALUE_OPTIONS
+        or (argument.startswith('-') and '=' not in argument)
+    ):
         return argument
-    prefix, separator, value = argument.partition('=') if argument.startswith('-') else ('', '', argument)
+    prefix, separator, value = (
+        argument.partition('=') if argument.startswith('-') else ('', '', argument)
+    )
     path, *selectors = value.split('::')
     candidate = Path(path)
     if not candidate.is_absolute():
@@ -74,7 +136,9 @@ def relocate(argument: str, root: Path, invocation: Path, directory: Path) -> st
     return prefix + separator + value
 
 
-def coverage_plan(config: pytest.Config, backend: str, root: Optional[Path] = None) -> Tuple[List[str], Optional[Dict[str, str]], Optional[Dict[str, Dict[str, object]]]]:
+def coverage_plan(
+    config: pytest.Config, backend: str, root: Optional[Path] = None
+) -> Tuple[List[str], Optional[Dict[str, str]], Optional[Dict[str, Dict[str, object]]]]:
     """Select every active coverage agent and its controller-side data file."""
     agents = coverage_agents()
     enabled = [name for name, agent in agents.items() if agent.active(config)]
@@ -84,13 +148,22 @@ def coverage_plan(config: pytest.Config, backend: str, root: Optional[Path] = No
         enabled = [name for name in enabled if name != 'python_coverage']
     if not enabled:
         return [], None, None
-    return enabled, {name: str(Path(agents[name].data_file()).absolute()) for name in enabled}, {name: agents[name].configuration(root or config.rootpath) for name in enabled}
+    return (
+        enabled,
+        {name: str(Path(agents[name].data_file()).absolute()) for name in enabled},
+        {name: agents[name].configuration(root or config.rootpath) for name in enabled},
+    )
 
 
 def shared_local_coverage(backend: str) -> bool:
     """Detect a local, parallel coverage.py run writing to a shared data path."""
     data_file = os.environ.get('COVERAGE_FILE')
-    if backend != 'local' or not os.environ.get('COVERAGE_PROCESS_START') or not data_file or not Path(data_file).is_absolute():
+    if (
+        backend != 'local'
+        or not os.environ.get('COVERAGE_PROCESS_START')
+        or not data_file
+        or not Path(data_file).is_absolute()
+    ):
         return False
     try:
         from coverage import Coverage  # noqa: PLC0415
@@ -108,8 +181,17 @@ def coverage_environment_needed(shared: bool, enabled: Sequence[str]) -> bool:
 @contextmanager
 def isolate_coverage_environment(enabled: bool) -> Iterator[None]:
     """Keep controller-only coverage paths out of potentially remote Python."""
-    names = ('COVERAGE_PROCESS_START', 'COV_CORE_SOURCE', 'COV_CORE_CONFIG', 'COV_CORE_DATAFILE', 'COV_CORE_BRANCH', 'COV_CORE_CONTEXT')
-    saved = {name: os.environ.pop(name) for name in names if enabled and name in os.environ}
+    names = (
+        'COVERAGE_PROCESS_START',
+        'COV_CORE_SOURCE',
+        'COV_CORE_CONFIG',
+        'COV_CORE_DATAFILE',
+        'COV_CORE_BRANCH',
+        'COV_CORE_CONTEXT',
+    )
+    saved = {
+        name: os.environ.pop(name) for name in names if enabled and name in os.environ
+    }
     try:
         yield
     finally:
@@ -140,7 +222,13 @@ def python_environment(python: str) -> Iterator[None]:
             os.environ['PATH'] = saved
 
 
-def worker_arguments(config: pytest.Config, root: Path, invocation: Path, directory: Path, snapshot_root: Optional[Path] = None) -> List[str]:
+def worker_arguments(
+    config: pytest.Config,
+    root: Path,
+    invocation: Path,
+    directory: Path,
+    snapshot_root: Optional[Path] = None,
+) -> List[str]:
     """Preserve effective pytest options while relocating project paths."""
     base = snapshot_root or root
     arguments: List[str] = []
@@ -156,9 +244,19 @@ def worker_arguments(config: pytest.Config, root: Path, invocation: Path, direct
             arguments.append(relocate(argument, base, invocation, base / directory))
             continue
         if preserve_value:
-            if preserve_option not in OPTIONAL_VALUE_OPTIONS or not (argument == '--' or argument.startswith('-')):
+            if preserve_option not in OPTIONAL_VALUE_OPTIONS or not (
+                argument == '--' or argument.startswith('-')
+            ):
                 if preserve_option in PATH_VALUE_OPTIONS:
-                    arguments.append(relocate_path_value(preserve_option, argument, base, invocation, base / directory))
+                    arguments.append(
+                        relocate_path_value(
+                            preserve_option,
+                            argument,
+                            base,
+                            invocation,
+                            base / directory,
+                        )
+                    )
                 else:
                     arguments.append(argument)
                 preserve_value = False
@@ -175,19 +273,44 @@ def worker_arguments(config: pytest.Config, root: Path, invocation: Path, direct
         if any(argument.startswith(option + '=') for option in CONTROLLER_OPTIONS):
             arguments.extend(('-o', 'addopts='))
             continue
-        path_option = next((option for option in PATH_VALUE_OPTIONS if argument.startswith(option + '=')), None)
+        path_option = next(
+            (
+                option
+                for option in PATH_VALUE_OPTIONS
+                if argument.startswith(option + '=')
+            ),
+            None,
+        )
         relocated_argument = argument
         if path_option is not None:
-            relocated_argument = path_option + '=' + relocate_path_value(path_option, argument[len(path_option) + 1:], base, invocation, base / directory)
+            relocated_argument = (
+                path_option
+                + '='
+                + relocate_path_value(
+                    path_option,
+                    argument[len(path_option) + 1 :],
+                    base,
+                    invocation,
+                    base / directory,
+                )
+            )
         elif argument.startswith('-c') and argument != '-c':
-            relocated_argument = '-c' + relocate_path_value('-c', argument[2:], base, invocation, base / directory)
-        arguments.append(relocate(relocated_argument, base, invocation, base / directory))
+            relocated_argument = '-c' + relocate_path_value(
+                '-c', argument[2:], base, invocation, base / directory
+            )
+        arguments.append(
+            relocate(relocated_argument, base, invocation, base / directory)
+        )
         preserve_value = argument in VALUE_OPTIONS
         preserve_option = argument
-    return insert_before_separator(arguments, ['--rootdir', os.path.relpath(root, base / directory)])
+    return insert_before_separator(
+        arguments, ['--rootdir', os.path.relpath(root, base / directory)]
+    )
 
 
-def relocate_path_value(option: str, value: str, root: Path, invocation: Path, directory: Path) -> str:
+def relocate_path_value(
+    option: str, value: str, root: Path, invocation: Path, directory: Path
+) -> str:
     """Relocate path-valued options, including absolute glob patterns."""
     if option != '--ignore-glob':
         candidate = Path(value) if Path(value).is_absolute() else (invocation / value)
@@ -200,12 +323,14 @@ def relocate_path_value(option: str, value: str, root: Path, invocation: Path, d
             return value
         return str(Path(os.path.relpath(root / relative, directory)))
     root_text = str(root)
-    pattern_path = Path(value) if Path(value).is_absolute() else (invocation / value).resolve()
+    pattern_path = (
+        Path(value) if Path(value).is_absolute() else (invocation / value).resolve()
+    )
     pattern = str(pattern_path)
     if pattern != root_text and not pattern.startswith(root_text + os.sep):
         return value
     relative_root = os.path.relpath(root, directory)
-    suffix = pattern[len(root_text):].lstrip(os.sep)
+    suffix = pattern[len(root_text) :].lstrip(os.sep)
     return os.path.join(relative_root, suffix) if suffix else relative_root
 
 
@@ -238,14 +363,30 @@ def build_requests(  # noqa: PLR0913
 
 
 def worker_command(python: str, request: Request) -> str:
-    return shlex.join([python, '-c', 'from throngtest.worker import main; import sys; main(sys.argv[1])', request.pack()])
+    return shlex.join(
+        [
+            python,
+            '-c',
+            'from throngtest.worker import main; import sys; main(sys.argv[1])',
+            request.pack(),
+        ]
+    )
 
 
 def coverage_command(python: str, request: Request) -> str:
-    return shlex.join([python, '-c', 'from throngtest.coverage_transport import export; import sys; export(sys.argv[1])', request.pack()])
+    return shlex.join(
+        [
+            python,
+            '-c',
+            'from throngtest.coverage_transport import export; import sys; export(sys.argv[1])',
+            request.pack(),
+        ]
+    )
 
 
-def build_jobs(requests: Sequence[Request], python: str, coverage: bool) -> List[List[str]]:
+def build_jobs(
+    requests: Sequence[Request], python: str, coverage: bool
+) -> List[List[str]]:
     """Build pool tasks; every task stays on one isolate, including coverage export."""
     jobs: List[List[str]] = []
     for request in requests:
@@ -258,10 +399,19 @@ def build_jobs(requests: Sequence[Request], python: str, coverage: bool) -> List
 
 def exception_detail(error: BaseException, top: bool = True) -> str:
     """Format causes and ExceptionGroup sub-exceptions with command results."""
-    lines = [str(error) if top and isinstance(error, WorkerError) else f'{type(error).__name__}: {error}']
-    if isinstance(error, (NotSuccessfulRunError, CannotInstallDependencyError)) and error.result is not None:
+    lines = [
+        str(error)
+        if top and isinstance(error, WorkerError)
+        else f'{type(error).__name__}: {error}'
+    ]
+    if (
+        isinstance(error, (NotSuccessfulRunError, CannotInstallDependencyError))
+        and error.result is not None
+    ):
         result = error.result
-        lines.append(f'command return code: {result.returncode}\nstdout:\n{result.stdout or ""}\nstderr:\n{result.stderr or ""}')
+        lines.append(
+            f'command return code: {result.returncode}\nstdout:\n{result.stdout or ""}\nstderr:\n{result.stderr or ""}'
+        )
     for sub in cast(Sequence[BaseException], getattr(error, 'exceptions', ()) or ()):  # type: ignore[misc]
         lines.append('  ' + exception_detail(sub, top=False).replace('\n', '\n  '))
     if error.__cause__ is not None:
@@ -269,11 +419,15 @@ def exception_detail(error: BaseException, top: bool = True) -> str:
     return '\n'.join(lines)
 
 
-def backend_error(error: Exception, stage: str, shard: Optional[int], settings: Settings) -> WorkerError:
+def backend_error(
+    error: Exception, stage: str, shard: Optional[int], settings: Settings
+) -> WorkerError:
     """Keep pool phase and exception chain visible in pytest's final exit."""
     cause = cast(Optional[BaseException], error)
     while cause is not None:
-        if isinstance(cause, (InterruptedInstallationError, CannotInstallDependencyError)):
+        if isinstance(
+            cause, (InterruptedInstallationError, CannotInstallDependencyError)
+        ):
             stage = 'installing packages'
             break
         if isinstance(cause, PreparationCommandFailedError):
@@ -281,10 +435,18 @@ def backend_error(error: Exception, stage: str, shard: Optional[int], settings: 
             break
         cause = cause.__cause__
     location = f'shard {shard + 1}' if shard is not None else 'pool'
-    return WorkerError(f'{location} (backend={settings.backend}): {stage} failed: {exception_detail(error)}', exitcode=error.exitcode if isinstance(error, WorkerError) else 3)
+    return WorkerError(
+        f'{location} (backend={settings.backend}): {stage} failed: {exception_detail(error)}',
+        exitcode=error.exitcode if isinstance(error, WorkerError) else 3,
+    )
 
 
-def interpret_result(request: Request, results: Sequence[RunResultProtocol], root: Path, nodeids: Sequence[str] = ()) -> Dict[str, object]:
+def interpret_result(
+    request: Request,
+    results: Sequence[RunResultProtocol],
+    root: Path,
+    nodeids: Sequence[str] = (),
+) -> Dict[str, object]:
     """Validate one pytest command and, when present, its coverage export."""
     if not results:
         raise WorkerError('worker returned no command result')
@@ -297,19 +459,27 @@ def interpret_result(request: Request, results: Sequence[RunResultProtocol], roo
         # The decoded protocol is represented by the diagnostic below; avoid
         # flooding errors with its base64 payload. Preserve unrelated output.
         lines = stdout.splitlines(keepends=True)
-        response_index = max(index for index, line in enumerate(lines) if line.startswith(request.marker))
+        response_index = max(
+            index for index, line in enumerate(lines) if line.startswith(request.marker)
+        )
         stdout = ''.join(lines[:response_index])
         if stdout.endswith('\n'):
             stdout = stdout[:-1]
-        stdout += ''.join(lines[response_index + 1:])
-        if response['exitcode'] not in (0, 1, 2) and not (response['exitcode'] == 5 and response.get('nested_errors')):
+        stdout += ''.join(lines[response_index + 1 :])
+        if response['exitcode'] not in (0, 1, 2) and not (
+            response['exitcode'] == 5 and response.get('nested_errors')
+        ):
             detail = str(response.get('error', ''))
             if 'collection' in response:
                 collection = response['collection']
-                if not isinstance(collection, list) or any(not isinstance(item, str) for item in collection):
+                if not isinstance(collection, list) or any(
+                    not isinstance(item, str) for item in collection
+                ):
                     raise WorkerError('worker returned a malformed test collection')
                 detail = collection_difference(nodeids, cast(List[str], collection))
-            raise WorkerError(f"worker exited with code {response['exitcode']}: {detail}", exitcode=3)
+            raise WorkerError(
+                f'worker exited with code {response["exitcode"]}: {detail}', exitcode=3
+            )
         coverage_error: Optional[WorkerError] = None
         if request.coverage_agents and response['exitcode'] in (0, 1):
             try:
@@ -317,11 +487,17 @@ def interpret_result(request: Request, results: Sequence[RunResultProtocol], roo
                     raise WorkerError('isolate did not return coverage data')
                 exported = results[1]
                 if exported.returncode != 0:
-                    raise WorkerError(f'isolate could not export coverage: {exported.stderr or exported.stdout}')
+                    raise WorkerError(
+                        f'isolate could not export coverage: {exported.stderr or exported.stdout}'
+                    )
                 try:
-                    coverage_payload = read_response(exported.stdout or '', request.marker)
+                    coverage_payload = read_response(
+                        exported.stdout or '', request.marker
+                    )
                 except WorkerError as error:
-                    raise WorkerError(f'isolate did not return coverage data: {error}\nexport stdout:\n{exported.stdout or ""}\nexport stderr:\n{exported.stderr or ""}') from error
+                    raise WorkerError(
+                        f'isolate did not return coverage data: {error}\nexport stdout:\n{exported.stdout or ""}\nexport stderr:\n{exported.stderr or ""}'
+                    ) from error
                 receive(coverage_payload, request.coverage_targets or {}, root)
             except WorkerError as error:
                 if response['exitcode'] != 1:
@@ -331,13 +507,24 @@ def interpret_result(request: Request, results: Sequence[RunResultProtocol], roo
                 coverage_error = error
         response['output'] = stdout + (result.stderr or '')
         if coverage_error is not None:
-            response['output'] = cast(str, response['output']) + f'\nthrongtest: coverage data was not returned: {coverage_error}'
+            response['output'] = (
+                cast(str, response['output'])
+                + f'\nthrongtest: coverage data was not returned: {coverage_error}'
+            )
         return response
     except WorkerError as error:
-        raise WorkerError(f'{error}\nstdout:\n{stdout}\nstderr:\n{result.stderr or ""}', exitcode=error.exitcode) from error
+        raise WorkerError(
+            f'{error}\nstdout:\n{stdout}\nstderr:\n{result.stderr or ""}',
+            exitcode=error.exitcode,
+        ) from error
 
 
-def replay_collect_reports(session: pytest.Session, response: Dict[str, object], seen: Dict[str, int], preserve_duplicates: bool = False) -> None:
+def replay_collect_reports(
+    session: pytest.Session,
+    response: Dict[str, object],
+    seen: Dict[str, int],
+    preserve_duplicates: bool = False,
+) -> None:
     """Replay worker collection errors once per real occurrence."""
     reports = response.get('collect_reports')
     if isinstance(reports, list):
@@ -346,7 +533,9 @@ def replay_collect_reports(session: pytest.Session, response: Dict[str, object],
             if not isinstance(data, dict):
                 raise WorkerError('worker returned a malformed collection report')
             record = cast(Dict[str, object], data)
-            entries.append((repr((record.get('nodeid'), record.get('outcome'))), record))
+            entries.append(
+                (repr((record.get('nodeid'), record.get('outcome'))), record)
+            )
         counts = Counter(key for key, _data in entries)
         replayed: Dict[str, int] = Counter()
         for key, data in entries:
@@ -356,7 +545,12 @@ def replay_collect_reports(session: pytest.Session, response: Dict[str, object],
                     continue
             elif key in seen:
                 continue
-            report = cast(object, session.config.hook.pytest_report_from_serializable(config=session.config, data=data))
+            report = cast(
+                object,
+                session.config.hook.pytest_report_from_serializable(
+                    config=session.config, data=data
+                ),
+            )
             if not isinstance(report, pytest.CollectReport):  # type: ignore[misc]
                 raise WorkerError('worker returned an unexpected collection report')
             session.config.hook.pytest_collectreport(report=report)
@@ -368,7 +562,10 @@ def replay_collect_reports(session: pytest.Session, response: Dict[str, object],
         return
     error = response.get('error')
     worker_reports = response.get('reports')
-    crash_reported = isinstance(worker_reports, list) and any(isinstance(item, dict) and cast(object, item.get('when')) == '???' for item in cast(List[object], worker_reports))
+    crash_reported = isinstance(worker_reports, list) and any(
+        isinstance(item, dict) and cast(object, item.get('when')) == '???'
+        for item in cast(List[object], worker_reports)
+    )
     if error and not crash_reported:
         if session.config.pluginmanager.hasplugin('terminalreporter'):
             session.config.get_terminal_writer().write(str(error))
@@ -379,7 +576,10 @@ def replay_nested_errors(session: pytest.Session, response: Dict[str, object]) -
     """Print xdist node failures that did not produce their own crash report."""
     errors = response.get('nested_errors')
     reports = response.get('reports')
-    crash_reported = isinstance(reports, list) and any(isinstance(item, dict) and cast(object, item.get('when')) == '???' for item in cast(List[object], reports))
+    crash_reported = isinstance(reports, list) and any(
+        isinstance(item, dict) and cast(object, item.get('when')) == '???'
+        for item in cast(List[object], reports)
+    )
     if crash_reported or not isinstance(errors, list):
         return
     for message in cast(List[object], errors):
@@ -390,38 +590,65 @@ def replay_nested_errors(session: pytest.Session, response: Dict[str, object]) -
             sys.stdout.flush()
 
 
-def finished_tests(session: pytest.Session, response: Dict[str, object], expected: List[str], parallel: bool, allow_collection_error: bool = False) -> List[str]:
+def finished_tests(
+    session: pytest.Session,
+    response: Dict[str, object],
+    expected: List[str],
+    parallel: bool,
+    allow_collection_error: bool = False,
+) -> List[str]:
     finished = response.get('finished')
     if not isinstance(finished, list):
         raise WorkerError('worker returned malformed reports')
     if any(not isinstance(nodeid, str) for nodeid in finished):
         raise WorkerError('worker returned malformed finished tests')
     completed = cast(List[str], finished)
-    matches = Counter(completed) == Counter(expected) if parallel else completed == expected
+    matches = (
+        Counter(completed) == Counter(expected) if parallel else completed == expected
+    )
     if not matches:
-        if response['exitcode'] == 5 and response.get('nested_errors') and not completed:
+        if (
+            response['exitcode'] == 5
+            and response.get('nested_errors')
+            and not completed
+        ):
             return completed
         if response['exitcode'] == 2:
-            subset = not (Counter(completed) - Counter(expected)) if parallel else completed == expected[:len(completed)]
+            subset = (
+                not (Counter(completed) - Counter(expected))
+                if parallel
+                else completed == expected[: len(completed)]
+            )
             if subset:
                 return completed
         if allow_collection_error and response['exitcode'] == 1 and not completed:
             return completed
         # With fail-fast pytest is allowed to finish just a prefix of a shard.
         maxfail = cast(int, session.config.getoption('maxfail'))
-        subset = not (Counter(completed) - Counter(expected)) if parallel else completed == expected[:len(completed)]
+        subset = (
+            not (Counter(completed) - Counter(expected))
+            if parallel
+            else completed == expected[: len(completed)]
+        )
         interrupted = maxfail or (parallel and response.get('worker_crashed') is True)
         if not (interrupted and response['exitcode'] == 1 and completed and subset):
             raise WorkerError('worker did not execute its assigned tests exactly once')
     return completed
 
 
-def replay(session: pytest.Session, response: Dict[str, object], expected: Optional[List[str]], parallel: bool = False) -> None:  # noqa: PLR0915
+def replay(  # noqa: PLR0915
+    session: pytest.Session,
+    response: Dict[str, object],
+    expected: Optional[List[str]],
+    parallel: bool = False,
+) -> None:
     if expected is None:
         assigned = response.get('assigned')
         if assigned is None and response.get('exitcode') in (2, 5):
             expected = []
-        elif not isinstance(assigned, list) or any(not isinstance(item, str) for item in assigned):
+        elif not isinstance(assigned, list) or any(
+            not isinstance(item, str) for item in assigned
+        ):
             raise WorkerError('worker returned malformed assigned tests')
         else:
             expected = cast(List[str], assigned)
@@ -439,12 +666,23 @@ def replay(session: pytest.Session, response: Dict[str, object], expected: Optio
         longrepr = record.get('longrepr')
         if isinstance(longrepr, list):
             record['longrepr'] = tuple(cast(List[object], longrepr))
-        report = cast(object, session.config.hook.pytest_report_from_serializable(config=session.config, data=data))
+        report = cast(
+            object,
+            session.config.hook.pytest_report_from_serializable(
+                config=session.config, data=data
+            ),
+        )
         if not isinstance(report, pytest.TestReport) or report.nodeid not in expected:  # type: ignore[misc]  # pytest report constructors accept arbitrary plugin attributes.
             raise WorkerError('worker returned an unexpected test report')
         decoded.append(report)
-    endings = [report.nodeid for report in decoded if report.when == 'teardown' or (parallel and report.when == '???')]
-    if not (Counter(endings) == Counter(completed) if parallel else endings == completed):
+    endings = [
+        report.nodeid
+        for report in decoded
+        if report.when == 'teardown' or (parallel and report.when == '???')
+    ]
+    if not (
+        Counter(endings) == Counter(completed) if parallel else endings == completed
+    ):
         raise WorkerError('worker returned an incomplete set of test reports')
     if parallel:
         decoded = parallel_reports(decoded)
@@ -454,29 +692,50 @@ def replay(session: pytest.Session, response: Dict[str, object], expected: Optio
         if parallel and report.when == '???' and report.failed:
             block.clear()
         elif report.when == 'teardown':
-            stages = ['setup', 'call', 'teardown'] if block[0].passed else ['setup', 'teardown']
-            if [part.when for part in block] != stages or any(part.nodeid != report.nodeid for part in block):
+            stages = (
+                ['setup', 'call', 'teardown']
+                if block[0].passed
+                else ['setup', 'teardown']
+            )
+            if [part.when for part in block] != stages or any(
+                part.nodeid != report.nodeid for part in block
+            ):
                 raise WorkerError('worker returned incomplete test phases')
             block.clear()
     if block and response['exitcode'] != 2:
         raise WorkerError('worker returned unterminated test phases')
-    if response['exitcode'] == 1 and not any(report.failed for report in decoded) and not session.testsfailed and not response.get('error'):
+    if (
+        response['exitcode'] == 1
+        and not any(report.failed for report in decoded)
+        and not session.testsfailed
+        and not response.get('error')
+    ):
         raise WorkerError('worker failed without reporting a test failure')
     for warning in cast(List[Dict[str, object]], response.get('warnings', [])):
         warning_message = warnings.WarningMessage(
-            f"{warning['category']}: {warning['message']}", pytest.PytestWarning,
-            cast(str, warning['filename']), cast(int, warning['lineno']),
+            f'{warning["category"]}: {warning["message"]}',
+            pytest.PytestWarning,
+            cast(str, warning['filename']),
+            cast(int, warning['lineno']),
         )
-        session.config.hook.pytest_warning_recorded.call_historic(kwargs={
-            'warning_message': warning_message, 'when': 'runtest',
-            'nodeid': warning['nodeid'], 'location': None,
-        })
+        session.config.hook.pytest_warning_recorded.call_historic(
+            kwargs={
+                'warning_message': warning_message,
+                'when': 'runtest',
+                'nodeid': warning['nodeid'],
+                'location': None,
+            }
+        )
     for report in decoded:
         if report.when == 'setup':
-            session.config.hook.pytest_runtest_logstart(nodeid=report.nodeid, location=report.location)
+            session.config.hook.pytest_runtest_logstart(
+                nodeid=report.nodeid, location=report.location
+            )
         session.config.hook.pytest_runtest_logreport(report=report)
         if report.when == 'teardown' or (parallel and report.when == '???'):
-            session.config.hook.pytest_runtest_logfinish(nodeid=report.nodeid, location=report.location)
+            session.config.hook.pytest_runtest_logfinish(
+                nodeid=report.nodeid, location=report.location
+            )
     output = cast(str, response.get('output', ''))
     if output:
         reporter = session.config.pluginmanager.hasplugin('terminalreporter')
@@ -500,7 +759,11 @@ def parallel_reports(reports: List[pytest.TestReport]) -> List[pytest.TestReport
         if any(part.nodeid != report.nodeid for part in block):
             raise WorkerError('worker returned incomplete test phases')
         if report.when in ('teardown', '???'):
-            if report.when == '???' and (not report.failed or [part.when for part in block[:-1]] not in ([], ['setup'], ['setup', 'call'])):
+            if report.when == '???' and (
+                not report.failed
+                or [part.when for part in block[:-1]]
+                not in ([], ['setup'], ['setup', 'call'])
+            ):
                 raise WorkerError('worker returned malformed crash phases')
             result.extend(block)
             del pending[worker]
@@ -509,11 +772,24 @@ def parallel_reports(reports: List[pytest.TestReport]) -> List[pytest.TestReport
     return result
 
 
-def control_exception(error: BaseException, session: pytest.Session) -> Optional[BaseException]:
+def control_exception(
+    error: BaseException, session: pytest.Session
+) -> Optional[BaseException]:
     """Find a pytest or task exception masked by pool cleanup."""
     current: Optional[BaseException] = error.__context__
     while current is not None:
-        if isinstance(current, (WorkerError, KeyboardInterrupt, SystemExit, pytest.exit.Exception, pytest.fail.Exception, pytest.UsageError, session.Failed)):
+        if isinstance(
+            current,
+            (
+                WorkerError,
+                KeyboardInterrupt,
+                SystemExit,
+                pytest.exit.Exception,
+                pytest.fail.Exception,
+                pytest.UsageError,
+                session.Failed,
+            ),
+        ):
             return current
         current = current.__context__
     return None
@@ -530,30 +806,48 @@ class PreparationManager(AbstractManager):
     def read(self) -> bytes:
         return self.manager.read()
 
-    def _get(self, state: bytes, token: AbstractToken = DefaultToken()) -> AbstractIsolate:  # noqa: B008
+    def _get(
+        self,
+        state: bytes,
+        token: AbstractToken = DefaultToken(),  # noqa: B008
+    ) -> AbstractIsolate:
         return self.manager._get(state, token=token)
 
-    def get(self, state: bytes, token: AbstractToken = DefaultToken()) -> AbstractIsolate:  # noqa: B008
+    def get(
+        self,
+        state: bytes,
+        token: AbstractToken = DefaultToken(),  # noqa: B008
+    ) -> AbstractIsolate:
         isolate = self.manager.get(state, token=token)
         try:
             for instruction in self.preparation:
                 result = isolate.run(instruction, token=token, exception=True)
                 if result.returncode != 0:
-                    raise NotSuccessfulRunError('Preparation command returned a nonzero or missing exit code.', result)
+                    raise NotSuccessfulRunError(
+                        'Preparation command returned a nonzero or missing exit code.',
+                        result,
+                    )
         except NotSuccessfulRunError as error:
             isolate.kill()
-            raise PreparationCommandFailedError('Failed to execute the isolate preparation commands.') from error
+            raise PreparationCommandFailedError(
+                'Failed to execute the isolate preparation commands.'
+            ) from error
         except BaseException:
             isolate.kill()
             raise
         return isolate
 
-def select_manager(managers: Dict[str, AbstractManager], backend: str) -> AbstractManager:
+
+def select_manager(
+    managers: Dict[str, AbstractManager], backend: str
+) -> AbstractManager:
     if backend in managers:
         return managers[backend]
     if backend == 'temporary_directory' and 'directories' in managers:
         return managers['directories']
-    raise pytest.UsageError(f'throngtest: unknown backend {backend!r}; available: {", ".join(sorted(managers))}')
+    raise pytest.UsageError(
+        f'throngtest: unknown backend {backend!r}; available: {", ".join(sorted(managers))}'
+    )
 
 
 class Runner:
@@ -571,7 +865,9 @@ class Runner:
 
     @pytest.hookimpl(tryfirst=True)  # type: ignore[misc]  # pluggy's decorator exposes Any in its generic bound.
     def pytest_runtestloop(self, session: pytest.Session) -> bool:  # noqa: PLR0915
-        if session.testsfailed and not cast(bool, session.config.getoption('continue_on_collection_errors')):
+        if session.testsfailed and not cast(
+            bool, session.config.getoption('continue_on_collection_errors')
+        ):
             raise session.Interrupted(f'{session.testsfailed} errors during collection')
         if cast(bool, session.config.getoption('collectonly')) or not session.items:
             return True
@@ -586,24 +882,52 @@ class Runner:
             directory = invocation.relative_to(snapshot_root)
         except ValueError:
             directory = Path()
-        arguments = worker_arguments(session.config, root, invocation, directory, snapshot_root)
+        arguments = worker_arguments(
+            session.config, root, invocation, directory, snapshot_root
+        )
         nodeids = [item.nodeid for item in session.items]
-        count = shard_count(len(nodeids), self.settings.tests_per_shard, self.settings.isolates)
+        count = shard_count(
+            len(nodeids), self.settings.tests_per_shard, self.settings.isolates
+        )
         chunks = partition(nodeids, count, self.settings.distribution)
         scheduler = session.config.stash.get(NESTED_DIST, 'no')
-        if session.config.stash.get(NESTED, False) and scheduler in ('loadfile', 'loadscope', 'loadgroup'):
-            if any(len(chunk) != len({nodeids[index] for index in chunk}) for chunk in chunks):
-                raise pytest.UsageError(f'throngtest: --keep-duplicates is not supported with nested --dist={scheduler} in one shard')
-        collection_fingerprint = fingerprint(nodeids) if self.settings.check_fingerprints else None
+        if session.config.stash.get(NESTED, False) and scheduler in (
+            'loadfile',
+            'loadscope',
+            'loadgroup',
+        ):
+            if any(
+                len(chunk) != len({nodeids[index] for index in chunk})
+                for chunk in chunks
+            ):
+                raise pytest.UsageError(
+                    f'throngtest: --keep-duplicates is not supported with nested --dist={scheduler} in one shard'
+                )
+        collection_fingerprint = (
+            fingerprint(nodeids) if self.settings.check_fingerprints else None
+        )
         shared_coverage = shared_local_coverage(self.settings.backend)
-        enabled, targets, configurations = coverage_plan(session.config, self.settings.backend, snapshot_root)
-        requests = build_requests(arguments, collection_fingerprint, len(chunks), self.settings.distribution, directory, enabled, targets, configurations)
+        enabled, targets, configurations = coverage_plan(
+            session.config, self.settings.backend, snapshot_root
+        )
+        requests = build_requests(
+            arguments,
+            collection_fingerprint,
+            len(chunks),
+            self.settings.distribution,
+            directory,
+            enabled,
+            targets,
+            configurations,
+        )
         jobs = build_jobs(requests, self.settings.python, bool(enabled))
         pool_size = min(self.settings.isolates, len(chunks))
         completed = 0
         next_shard = 0
         preserve_collect_duplicates = len(nodeids) != len(set(nodeids))
-        seen_collect_reports: Dict[str, int] = Counter(repr((nodeid, 'failed')) for nodeid in self.collected_errors)
+        seen_collect_reports: Dict[str, int] = Counter(
+            repr((nodeid, 'failed')) for nodeid in self.collected_errors
+        )
         try:
             managers = throng(
                 snapshot_root,
@@ -611,62 +935,120 @@ class Runner:
                 prepare=None,
                 packages=['pytest', 'throngtest', *self.settings.packages],
             )
-            manager = PreparationManager(select_manager(managers, self.settings.backend), self.settings.preparation)
+            manager = PreparationManager(
+                select_manager(managers, self.settings.backend),
+                self.settings.preparation,
+            )
             with ExitStack() as stack:
-                stack.enter_context(isolate_coverage_environment(coverage_environment_needed(shared_coverage, enabled)))
+                stack.enter_context(
+                    isolate_coverage_environment(
+                        coverage_environment_needed(shared_coverage, enabled)
+                    )
+                )
                 stack.enter_context(python_environment(self.settings.python))
                 try:
-                    pool = stack.enter_context(manager.pool(
-                        size=pool_size,
-                        reuse=True,
-                        infrastructure_retries=1,
-                        exit_fast_if_exception=True,
-                        indicate_fast_exit=False,
-                    ))
-                except (KeyboardInterrupt, SystemExit, pytest.exit.Exception, pytest.UsageError):
+                    pool = stack.enter_context(
+                        manager.pool(
+                            size=pool_size,
+                            reuse=True,
+                            infrastructure_retries=1,
+                            exit_fast_if_exception=True,
+                            indicate_fast_exit=False,
+                        )
+                    )
+                except (
+                    KeyboardInterrupt,
+                    SystemExit,
+                    pytest.exit.Exception,
+                    pytest.UsageError,
+                ):
                     raise
                 except Exception as error:
-                    raise backend_error(error, 'creating pool', 0, self.settings) from error
+                    raise backend_error(
+                        error, 'creating pool', 0, self.settings
+                    ) from error
                 try:
                     for start in range(0, len(jobs), pool_size):
                         next_shard = start
-                        for offset, results in enumerate(pool.run_many(jobs[start:start + pool_size])):
+                        for offset, results in enumerate(
+                            pool.run_many(jobs[start : start + pool_size])
+                        ):
                             index = start + offset
                             try:
-                                response = interpret_result(requests[index], results, snapshot_root, nodeids)
-                                replay(
-                                    session, response,
-                                    [nodeids[item] for item in chunks[index]] if self.settings.check_fingerprints else None,
-                                    session.config.stash.get(NESTED, False) and response.get('parallel') is True,
+                                response = interpret_result(
+                                    requests[index], results, snapshot_root, nodeids
                                 )
-                                replay_collect_reports(session, response, seen_collect_reports, preserve_collect_duplicates)
+                                replay(
+                                    session,
+                                    response,
+                                    [nodeids[item] for item in chunks[index]]
+                                    if self.settings.check_fingerprints
+                                    else None,
+                                    session.config.stash.get(NESTED, False)
+                                    and response.get('parallel') is True,
+                                )
+                                replay_collect_reports(
+                                    session,
+                                    response,
+                                    seen_collect_reports,
+                                    preserve_collect_duplicates,
+                                )
                                 replay_nested_errors(session, response)
                                 if response['exitcode'] == 2:
-                                    raise WorkerError('worker was interrupted', exitcode=2)
+                                    raise WorkerError(
+                                        'worker was interrupted', exitcode=2
+                                    )
                                 if response['exitcode'] == 5:
-                                    detail = '\n'.join(cast(List[str], response.get('nested_errors', [])))
-                                    raise WorkerError(f'worker exited with code 5: {detail}', exitcode=5)
+                                    detail = '\n'.join(
+                                        cast(
+                                            List[str], response.get('nested_errors', [])
+                                        )
+                                    )
+                                    raise WorkerError(
+                                        f'worker exited with code 5: {detail}',
+                                        exitcode=5,
+                                    )
                             except (pytest.exit.Exception, pytest.fail.Exception):
                                 raise
                             except WorkerError as error:
-                                raise WorkerError(f'shard {index + 1} (backend={self.settings.backend}): {error}', exitcode=error.exitcode) from error
+                                raise WorkerError(
+                                    f'shard {index + 1} (backend={self.settings.backend}): {error}',
+                                    exitcode=error.exitcode,
+                                ) from error
                             except Exception as error:  # Third-party plugins may raise their own exception types.
-                                raise WorkerError(f'shard {index + 1}: {error}') from error
+                                raise WorkerError(
+                                    f'shard {index + 1}: {error}'
+                                ) from error
                             completed += len(cast(List[str], response['finished']))
                             next_shard = index + 1
                             if session.shouldfail:
                                 raise session.Failed(session.shouldfail)
                             if session.shouldstop:
                                 raise session.Interrupted(session.shouldstop)
-                except (KeyboardInterrupt, SystemExit, pytest.exit.Exception, pytest.fail.Exception, session.Failed):
+                except (
+                    KeyboardInterrupt,
+                    SystemExit,
+                    pytest.exit.Exception,
+                    pytest.fail.Exception,
+                    session.Failed,
+                ):
                     raise
                 except WorkerError:
                     raise
                 except Exception as error:
-                    raise backend_error(error, 'executing shard', next_shard, self.settings) from error
+                    raise backend_error(
+                        error, 'executing shard', next_shard, self.settings
+                    ) from error
         except WorkerError as error:
             pytest.exit(f'throngtest: {error}', returncode=error.exitcode)
-        except (KeyboardInterrupt, SystemExit, pytest.exit.Exception, pytest.fail.Exception, pytest.UsageError, session.Failed):
+        except (
+            KeyboardInterrupt,
+            SystemExit,
+            pytest.exit.Exception,
+            pytest.fail.Exception,
+            pytest.UsageError,
+            session.Failed,
+        ):
             raise
         except Exception as error:
             original = control_exception(error, session)
@@ -675,7 +1057,9 @@ class Runner:
             if original is not None:
                 raise original from error
             cleanup_error = backend_error(error, 'releasing pool', None, self.settings)
-            pytest.exit(f'throngtest: {cleanup_error}', returncode=cleanup_error.exitcode)
+            pytest.exit(
+                f'throngtest: {cleanup_error}', returncode=cleanup_error.exitcode
+            )
         if not completed:
             session.testscollected = 0
         return True

@@ -14,7 +14,9 @@ class WorkerError(Exception):
         self.exitcode = exitcode
 
 
-def insert_before_separator(arguments: Sequence[str], additions: Sequence[str]) -> List[str]:
+def insert_before_separator(
+    arguments: Sequence[str], additions: Sequence[str]
+) -> List[str]:
     """Keep pytest service options before the user's positional separator."""
     values = list(arguments)
     try:
@@ -25,7 +27,9 @@ def insert_before_separator(arguments: Sequence[str], additions: Sequence[str]) 
 
 
 def encode(data: Dict[str, object]) -> str:
-    return base64.b64encode(json.dumps(data, ensure_ascii=True).encode('ascii')).decode('ascii')
+    return base64.b64encode(json.dumps(data, ensure_ascii=True).encode('ascii')).decode(
+        'ascii'
+    )
 
 
 def decode(value: str) -> Dict[str, object]:
@@ -72,7 +76,7 @@ def read_response(stdout: str, marker: str) -> Dict[str, object]:
     for line in reversed(stdout.splitlines()):
         if line.startswith(marker):
             try:
-                response = decode(line[len(marker):])
+                response = decode(line[len(marker) :])
             except ValueError as error:
                 raise WorkerError(f'invalid worker response: {error}') from error
             if response.get('version') != 1:

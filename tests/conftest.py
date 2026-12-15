@@ -11,7 +11,9 @@ def bootstrap_plugin(tmp_path_factory: pytest.TempPathFactory) -> Path:
     directory = tmp_path_factory.mktemp('bootstrap-plugin')
     # Keep the helper importable without exposing the checkout on PYTHONPATH:
     # temporary isolates should still import the installed throngtest package.
-    (directory / '_throngtest_bootstrap.py').write_text(Path(__file__).with_name('bootstrap.py').read_text())
+    (directory / '_throngtest_bootstrap.py').write_text(
+        Path(__file__).with_name('bootstrap.py').read_text()
+    )
     return directory
 
 
@@ -19,8 +21,15 @@ def bootstrap_plugin(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def stub_pip(monkeypatch: pytest.MonkeyPatch, bootstrap_plugin: Path) -> str:
     """Stub repeated bootstrap commands; return plugins for real-pip checks."""
     plugins = os.environ.get('PYTEST_PLUGINS', '')
-    monkeypatch.setenv('PYTEST_PLUGINS', ','.join(filter(None, (plugins, '_throngtest_bootstrap'))))
-    monkeypatch.setenv('PYTHONPATH', os.pathsep.join(filter(None, (str(bootstrap_plugin), os.environ.get('PYTHONPATH')))))
+    monkeypatch.setenv(
+        'PYTEST_PLUGINS', ','.join(filter(None, (plugins, '_throngtest_bootstrap')))
+    )
+    monkeypatch.setenv(
+        'PYTHONPATH',
+        os.pathsep.join(
+            filter(None, (str(bootstrap_plugin), os.environ.get('PYTHONPATH')))
+        ),
+    )
     monkeypatch.syspath_prepend(bootstrap_plugin)
     return plugins
 
@@ -48,7 +57,9 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv('PIP_NO_INDEX', '1')
     monkeypatch.setenv('PIP_DISABLE_PIP_VERSION_CHECK', '1')
     if os.environ.get('COVERAGE_PROCESS_START'):
-        monkeypatch.setenv('COVERAGE_FILE', str(Path(__file__).resolve().parents[1] / '.coverage'))
+        monkeypatch.setenv(
+            'COVERAGE_FILE', str(Path(__file__).resolve().parents[1] / '.coverage')
+        )
 
 
 @pytest.fixture(params=['local', 'directories'])

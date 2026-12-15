@@ -53,7 +53,11 @@ def export(value: str) -> None:
                     files[name].append(base64.b64encode(content).decode('ascii'))
                     path.unlink()
     marker.unlink()
-    sys.stdout.write(request.marker + encode({'version': 1, 'root': str(root), 'files': files}) + '\n')
+    sys.stdout.write(
+        request.marker
+        + encode({'version': 1, 'root': str(root), 'files': files})
+        + '\n'
+    )
 
 
 def receive(payload: Dict[str, object], targets: Dict[str, str], root: Path) -> None:
@@ -64,7 +68,12 @@ def receive(payload: Dict[str, object], targets: Dict[str, str], root: Path) -> 
         raise WorkerError('isolate did not return coverage data')
     from coverage import CoverageData  # noqa: PLC0415
     from coverage.exceptions import DataError  # noqa: PLC0415
-    remote_path = PureWindowsPath(remote) if '\\' in remote or ':' in remote else PurePosixPath(remote)
+
+    remote_path = (
+        PureWindowsPath(remote)
+        if '\\' in remote or ':' in remote
+        else PurePosixPath(remote)
+    )
 
     def map_path(filename: str) -> str:
         path = type(remote_path)(filename)
