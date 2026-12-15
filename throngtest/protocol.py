@@ -3,7 +3,7 @@
 import base64
 import json
 from dataclasses import dataclass
-from typing import Dict, List, Optional, cast
+from typing import Dict, List, Optional, Sequence, cast
 
 
 class WorkerError(Exception):
@@ -14,8 +14,22 @@ class WorkerError(Exception):
         self.exitcode = exitcode
 
 
+def insert_before_separator(
+    arguments: Sequence[str], additions: Sequence[str]
+) -> List[str]:
+    """Keep pytest service options before the user's positional separator."""
+    values = list(arguments)
+    try:
+        index = values.index('--')
+    except ValueError:
+        index = len(values)
+    return [*values[:index], *additions, *values[index:]]
+
+
 def encode(data: Dict[str, object]) -> str:
-    return base64.b64encode(json.dumps(data, ensure_ascii=True).encode('ascii')).decode('ascii')
+    return base64.b64encode(json.dumps(data, ensure_ascii=True).encode('ascii')).decode(
+        'ascii'
+    )
 
 
 def decode(value: str) -> Dict[str, object]:
@@ -27,6 +41,9 @@ def decode(value: str) -> Dict[str, object]:
 
 @dataclass
 class Request:
+    # The wire names isolates/shard predate pools. They now describe the
+    # number of logical shards and the shard index, but keep their names so
+    # controllers and isolates running different throngtest versions agree.
     arguments: List[str]
     fingerprint: Optional[str]
     isolates: int
@@ -37,6 +54,14 @@ class Request:
     coverage_agents: Optional[List[str]] = None
     coverage_targets: Optional[Dict[str, str]] = None
     coverage_configurations: Optional[Dict[str, Dict[str, object]]] = None
+
+    @property
+    def commands(self) -> int:
+        return self.isolates
+
+    @property
+    def command(self) -> int:
+        return self.shard
 
     def pack(self) -> str:
         return encode(cast(Dict[str, object], vars(self)))
@@ -51,7 +76,7 @@ def read_response(stdout: str, marker: str) -> Dict[str, object]:
     for line in reversed(stdout.splitlines()):
         if line.startswith(marker):
             try:
-                response = decode(line[len(marker):])
+                response = decode(line[len(marker) :])
             except ValueError as error:
                 raise WorkerError(f'invalid worker response: {error}') from error
             if response.get('version') != 1:

@@ -7,12 +7,17 @@ from coverage import CoverageData
 
 
 @pytest.mark.parametrize('branch', [False, True])
-@pytest.mark.parametrize('installed_path', [
-    '/Library/Frameworks/Python.framework/Versions/3.10/lib/python3.10/site-packages/throngtest/distribution.py',
-    '/opt/hostedtoolcache/Python/3.10.11/x64/lib/python3.10/site-packages/throngtest/distribution.py',
-    r'C:\hostedtoolcache\windows\Python\3.10.11\x64\Lib\site-packages\throngtest\distribution.py',
-])
-def test_coverage_combines_checkout_and_installed_package(tmp_path: Path, branch: bool, installed_path: str) -> None:
+@pytest.mark.parametrize(
+    'installed_path',
+    [
+        '/Library/Frameworks/Python.framework/Versions/3.10/lib/python3.10/site-packages/throngtest/distribution.py',
+        '/opt/hostedtoolcache/Python/3.10.11/x64/lib/python3.10/site-packages/throngtest/distribution.py',
+        r'C:\hostedtoolcache\windows\Python\3.10.11\x64\Lib\site-packages\throngtest\distribution.py',
+    ],
+)
+def test_coverage_combines_checkout_and_installed_package(
+    tmp_path: Path, branch: bool, installed_path: str
+) -> None:
     """Merge checkout and installed-package coverage into one file without losing hits.
 
     Synthetic data files give each package location different line or branch
@@ -33,8 +38,18 @@ def test_coverage_combines_checkout_and_installed_package(tmp_path: Path, branch
             data.add_lines({path: [10 + index, 11 + index]})
         data.write()
     result = subprocess.run(
-        [sys.executable, '-m', 'coverage', 'combine', '--rcfile=' + str(root / 'pyproject.toml'), '--data-file=' + basename],
-        cwd=root, capture_output=True, text=True, check=False,
+        [
+            sys.executable,
+            '-m',
+            'coverage',
+            'combine',
+            '--rcfile=' + str(root / 'pyproject.toml'),
+            '--data-file=' + basename,
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     combined = CoverageData(basename=basename)
