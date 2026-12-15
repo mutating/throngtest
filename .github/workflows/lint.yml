@@ -43,6 +43,10 @@ jobs:
       shell: bash
       run: ruff check tests
 
+    - name: Run ruff format check
+      shell: bash
+      run: ruff format --check throngtest tests
+
     - name: Run mypy
       shell: bash
       run: >-
