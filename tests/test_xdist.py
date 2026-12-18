@@ -630,8 +630,9 @@ def test_preparation_failure_prevents_xdist_start(
         '--isolates=2', '-n2', '--preparation=' + json.dumps(commands), timeout=45
     )
     assert result.ret == pytest.ExitCode.INTERNAL_ERROR
-    assert 'preparing isolate failed' in result.stdout.str()
-    assert 'command return code: 7' in result.stdout.str()
+    output = result.stdout.str()
+    assert 'isolate preparation failed while running preparation commands' in output
+    assert 'command exit code: 7' in output
     assert not (tmp_path / 'started').exists()
 
 

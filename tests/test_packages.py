@@ -188,14 +188,23 @@ def test_installation_failure_stops_preparation_and_reports_output(
     )
     assert result.ret == pytest.ExitCode.INTERNAL_ERROR
     output = result.stdout.str() + result.stderr.str()
-    assert f'shard 1 (backend={backend}): installing packages failed' in output
+    assert f'shard 1 (backend={backend}): installing packages failed' not in output
+    assert (
+        f'shard 1 (backend={backend}): isolate preparation failed while installing packages'
+        in output
+    )
+    assert (
+        'throngtest installs these packages in each isolate: pytest, throngtest, dependency_a==1.0, broken==1.0, must_not_install'
+        in output
+    )
     for detail in (
         failed_package,
         'InterruptedInstallationError',
         'CannotInstallDependencyError',
-        'command return code: 17',
+        'command exit code: 17',
         'installer stdout',
         'installer stderr',
+        'technical: InterruptedInstallationError -> CannotInstallDependencyError',
     ):
         assert detail in output
     trace = list(

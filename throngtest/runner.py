@@ -7,7 +7,7 @@ import warnings
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Sequence, Tuple, cast
+from typing import Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union, cast
 from uuid import uuid4
 
 import pytest
@@ -397,25 +397,159 @@ def build_jobs(
     return jobs
 
 
-def exception_detail(error: BaseException, top: bool = True) -> str:
-    """Format causes and ExceptionGroup sub-exceptions with command results."""
-    lines = [
-        str(error)
-        if top and isinstance(error, WorkerError)
-        else f'{type(error).__name__}: {error}'
+BASE_PACKAGES = ['pytest', 'throngtest']
+MAX_DETAIL_LINES = 40
+NO_ERROR_MESSAGE = '(no error message)'
+PREPARATION_STAGE_ATTRIBUTE = '_throngtest_isolate_preparation'
+ACQUISITION_PHASE = 'acquisition'
+COMMANDS_PHASE = 'commands'
+INSTALLING_ACTIVITY = 'installing packages'
+
+
+def mark_preparation_stage(
+    error: BaseException, phase: str = ACQUISITION_PHASE
+) -> None:
+    """Tag an error with the preparation sub-phase it happened in."""
+    setattr(error, PREPARATION_STAGE_ATTRIBUTE, phase)
+
+
+def cause_chain(error: BaseException) -> Iterator[BaseException]:
+    """Yield an exception and its causes, tolerating accidental cycles."""
+    seen: Set[int] = set()
+    current: Optional[BaseException] = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__
+
+
+def preparation_activity(error: BaseException) -> Optional[str]:
+    """Name the failing preparation sub-stage, or None when not a preparation error.
+
+    Installation and preparation-command failures carry their own throng error
+    types; the preparation tag places every other error in the sub-phase that
+    was already running when it escaped.
+    """
+    phase = cast(Optional[str], getattr(error, PREPARATION_STAGE_ATTRIBUTE, None))
+    for cause in cause_chain(error):
+        if isinstance(
+            cause, (InterruptedInstallationError, CannotInstallDependencyError)
+        ):
+            return INSTALLING_ACTIVITY
+        if isinstance(cause, PreparationCommandFailedError):
+            return 'running preparation commands'
+    if phase == COMMANDS_PHASE:
+        return 'running preparation commands'
+    if phase == ACQUISITION_PHASE:
+        return 'provisioning the isolate'
+    return None
+
+
+def result_carrier(
+    error: BaseException,
+) -> Optional[Union[NotSuccessfulRunError, CannotInstallDependencyError]]:
+    """Find the first exception in the cause chain carrying a command result."""
+    for cause in cause_chain(error):
+        if (
+            isinstance(cause, (NotSuccessfulRunError, CannotInstallDependencyError))
+            and cause.result is not None
+        ):
+            return cause
+    return None
+
+
+def deepest_message(error: BaseException) -> str:
+    """Use the deepest non-empty cause message; it is the most specific one."""
+    message = str(error)
+    for cause in cause_chain(error):
+        if str(cause).strip():
+            message = str(cause)
+    return message
+
+
+def specific_messages(error: BaseException) -> List[str]:
+    """Render what was attempted and the root cause wrapped below it.
+
+    The first exception carrying a command result names the concrete action.
+    A loss or backend failure wrapped below explains it further; when its
+    message differs, both appear instead of the deepest message alone.
+    """
+    carrier = result_carrier(error)
+    attempt = str(carrier).strip() if carrier is not None else ''
+    root = deepest_message(error).strip()
+    if not attempt:
+        return [root] if root else [NO_ERROR_MESSAGE]
+    if root and root != attempt:
+        return [attempt, root]
+    return [attempt]
+
+
+def detail_lines(text: Optional[str]) -> List[str]:
+    """Keep command output readable: mark empty streams and bound their size.
+
+    Long output keeps its head and its tail because build and test failures
+    usually report the diagnosis at the end of the stream.
+    """
+    if text is not None and not isinstance(text, str):
+        # A protocol-violating backend may put anything in a stream; the
+        # report must never crash while rendering somebody else's failure.
+        text = repr(text)
+    if not text:
+        return ['(empty)']
+    lines = text.splitlines()
+    if len(lines) <= MAX_DETAIL_LINES:
+        return lines
+    half = MAX_DETAIL_LINES // 2
+    hidden = len(lines) - MAX_DETAIL_LINES
+    noun = 'line' if hidden == 1 else 'lines'
+    return [
+        *lines[:half],
+        f'... ({hidden} more {noun} truncated)',
+        *lines[-half:],
     ]
-    if (
-        isinstance(error, (NotSuccessfulRunError, CannotInstallDependencyError))
-        and error.result is not None
+
+
+def result_block(error: BaseException) -> List[str]:
+    """Render the command result carried by the first result-bearing exception."""
+    carrier = result_carrier(error)
+    if carrier is None or carrier.result is None:
+        return []
+    result = carrier.result
+    lines = [f'command exit code: {result.returncode}']
+    for label, text in (
+        ('command stdout', result.stdout),
+        ('command stderr', result.stderr),
     ):
-        result = error.result
-        lines.append(
-            f'command return code: {result.returncode}\nstdout:\n{result.stdout or ""}\nstderr:\n{result.stderr or ""}'
-        )
-    for sub in cast(Sequence[BaseException], getattr(error, 'exceptions', ()) or ()):  # type: ignore[misc]
-        lines.append('  ' + exception_detail(sub, top=False).replace('\n', '\n  '))
-    if error.__cause__ is not None:
-        lines.append('caused by ' + exception_detail(error.__cause__, top=False))
+        lines.append(f'{label}:')
+        lines.extend(f'  {line}' for line in detail_lines(text))
+    return lines
+
+
+def group_members(error: BaseException) -> Sequence[BaseException]:
+    """List ExceptionGroup members without importing the newer builtin type."""
+    return cast(Sequence[BaseException], getattr(error, 'exceptions', ()) or ())  # type: ignore[misc]
+
+
+def class_chain(error: BaseException) -> str:
+    """Collect exception class names for the technical trail shown separately."""
+    names: List[str] = []
+
+    def walk(exception: BaseException) -> None:
+        for cause in cause_chain(exception):
+            names.append(type(cause).__name__)
+        for sub in group_members(exception):
+            walk(sub)
+
+    walk(error)
+    return ' -> '.join(names)
+
+
+def exception_detail(error: BaseException) -> str:
+    """Format causes and ExceptionGroup sub-exceptions without class names."""
+    lines = specific_messages(error)
+    lines.extend(result_block(error))
+    for sub in group_members(error):
+        lines.extend(f'  {line}' for line in exception_detail(sub).splitlines())
     return '\n'.join(lines)
 
 
@@ -423,20 +557,25 @@ def backend_error(
     error: Exception, stage: str, shard: Optional[int], settings: Settings
 ) -> WorkerError:
     """Keep pool phase and exception chain visible in pytest's final exit."""
-    cause = cast(Optional[BaseException], error)
-    while cause is not None:
-        if isinstance(
-            cause, (InterruptedInstallationError, CannotInstallDependencyError)
-        ):
-            stage = 'installing packages'
-            break
-        if isinstance(cause, PreparationCommandFailedError):
-            stage = 'preparing isolate'
-            break
-        cause = cause.__cause__
+    activity = preparation_activity(error)
+    if activity is not None:
+        summary = f'isolate preparation failed while {activity}'
+    else:
+        summary = f'{stage} failed'
     location = f'shard {shard + 1}' if shard is not None else 'pool'
+    lines = [f'{location} (backend={settings.backend}): {summary}']
+    if activity == INSTALLING_ACTIVITY:
+        lines.append('')
+        lines.append(
+            'throngtest installs these packages in each isolate: '
+            + ', '.join([*BASE_PACKAGES, *settings.packages])
+        )
+    lines.append('')
+    lines.append(exception_detail(error))
+    lines.append('')
+    lines.append('technical: ' + class_chain(error))
     return WorkerError(
-        f'{location} (backend={settings.backend}): {stage} failed: {exception_detail(error)}',
+        '\n'.join(lines),
         exitcode=error.exitcode if isinstance(error, WorkerError) else 3,
     )
 
@@ -795,6 +934,14 @@ def control_exception(
     return None
 
 
+def kill_quietly(isolate: AbstractIsolate) -> None:
+    """Best-effort isolate cleanup that must not mask the failure being reported."""
+    try:
+        isolate.kill()
+    except Exception:  # noqa: BLE001 - cleanup failures stay secondary to the real error
+        pass
+
+
 class PreparationManager(AbstractManager):
     """Apply preparation commands with an explicit exit-code contract."""
 
@@ -811,6 +958,8 @@ class PreparationManager(AbstractManager):
         state: bytes,
         token: AbstractToken = DefaultToken(),  # noqa: B008
     ) -> AbstractIsolate:
+        # Required by the manager contract; the pool acquires isolates through
+        # get(), which installs packages and tags preparation-stage failures.
         return self.manager._get(state, token=token)
 
     def get(
@@ -818,22 +967,29 @@ class PreparationManager(AbstractManager):
         state: bytes,
         token: AbstractToken = DefaultToken(),  # noqa: B008
     ) -> AbstractIsolate:
-        isolate = self.manager.get(state, token=token)
+        try:
+            isolate = self.manager.get(state, token=token)
+        except BaseException as error:
+            # Provisioning or installation failed before any preparation command.
+            mark_preparation_stage(error)
+            raise
         try:
             for instruction in self.preparation:
                 result = isolate.run(instruction, token=token, exception=True)
                 if result.returncode != 0:
                     raise NotSuccessfulRunError(
-                        'Preparation command returned a nonzero or missing exit code.',
+                        f'The preparation command {instruction!r} returned a nonzero or missing exit code.',
                         result,
                     )
         except NotSuccessfulRunError as error:
-            isolate.kill()
+            kill_quietly(isolate)
             raise PreparationCommandFailedError(
                 'Failed to execute the isolate preparation commands.'
             ) from error
-        except BaseException:
-            isolate.kill()
+        except BaseException as error:
+            # The isolate or the backend failed while preparation commands were running.
+            mark_preparation_stage(error, COMMANDS_PHASE)
+            kill_quietly(isolate)
             raise
         return isolate
 
@@ -929,16 +1085,31 @@ class Runner:
             repr((nodeid, 'failed')) for nodeid in self.collected_errors
         )
         try:
-            managers = throng(
-                snapshot_root,
-                exclude=self.settings.exclude,
-                prepare=None,
-                packages=['pytest', 'throngtest', *self.settings.packages],
-            )
-            manager = PreparationManager(
-                select_manager(managers, self.settings.backend),
-                self.settings.preparation,
-            )
+            try:
+                managers = throng(
+                    snapshot_root,
+                    exclude=self.settings.exclude,
+                    prepare=None,
+                    packages=[*BASE_PACKAGES, *self.settings.packages],
+                )
+                manager = PreparationManager(
+                    select_manager(managers, self.settings.backend),
+                    self.settings.preparation,
+                )
+            except (
+                KeyboardInterrupt,
+                SystemExit,
+                pytest.exit.Exception,
+                pytest.fail.Exception,
+                pytest.UsageError,
+                session.Failed,
+            ):
+                raise
+            except Exception as error:
+                # A broken plugin registry never reached pool creation.
+                raise backend_error(
+                    error, 'building the backend registry', None, self.settings
+                ) from error
             with ExitStack() as stack:
                 stack.enter_context(
                     isolate_coverage_environment(
