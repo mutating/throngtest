@@ -390,7 +390,8 @@ def test_backend_error_reports_generic_shard_failure() -> None:
     failure = RuntimeError('connection lost')
     error = backend_error(failure, 'executing shard', 2, settings)
     assert 'shard 3 (backend=probe): executing shard failed' in str(error)
-    assert 'RuntimeError: connection lost' in str(error)
+    assert 'connection lost' in str(error)
+    assert 'technical: RuntimeError' in str(error)
 
 
 def test_backend_error_formats_grouped_cleanup_errors() -> None:
@@ -405,7 +406,9 @@ def test_backend_error_formats_grouped_cleanup_errors() -> None:
     error = backend_error(GroupError(), 'releasing pool', None, settings)
     message = str(error)
     assert 'pool (backend=directories): releasing pool failed' in message
-    assert 'RuntimeError: cleanup failed' in message
+    assert 'cleanup group' in message
+    assert '  cleanup failed' in message
+    assert 'technical: GroupError -> RuntimeError' in message
     assert 'shard ' not in message
 
 
@@ -418,7 +421,15 @@ def test_backend_error_infers_installation_stage() -> None:
         1,
         settings,
     )
-    assert 'shard 2 (backend=directories): installing packages failed' in str(error)
+    assert (
+        'shard 2 (backend=directories): isolate preparation failed while installing packages'
+        in str(error)
+    )
+    assert (
+        'throngtest installs these packages in each isolate: pytest, throngtest'
+        in str(error)
+    )
+    assert 'command exit code: 4' in str(error)
 
 
 def test_backend_error_infers_preparation_stage() -> None:
@@ -432,10 +443,14 @@ def test_backend_error_infers_preparation_stage() -> None:
     )
     error = backend_error(failure, 'executing shard', 0, settings)
     message = str(error)
-    assert 'preparing isolate failed' in message
-    assert 'command return code: 9' in message
-    assert 'stdout:\nout' in message
-    assert 'stderr:\nerr' in message
+    assert (
+        'shard 1 (backend=directories): isolate preparation failed while running preparation commands'
+        in message
+    )
+    assert 'Command failed.' in message
+    assert 'command exit code: 9' in message
+    assert 'command stdout:\n  out' in message
+    assert 'command stderr:\n  err' in message
 
 
 def test_interpret_result_strips_protocol_and_preserves_output() -> None:
@@ -1375,7 +1390,10 @@ def test_runner_reports_cleanup_failure_on_success(
         run_session(
             pytester, monkeypatch, record, cleanup_error=RuntimeError('cleanup failed')
         )
-    assert 'releasing pool failed: RuntimeError: cleanup failed' in str(caught.value)
+    message = str(caught.value)
+    assert 'releasing pool failed' in message
+    assert 'cleanup failed' in message
+    assert 'technical: RuntimeError' in message
     assert caught.value.returncode == 3
 
 
@@ -1421,10 +1439,83 @@ def test_runner_propagates_pool_usage_errors(
         Runner(settings).pytest_runtestloop(session)
 
 
+def test_runner_reports_registry_build_failures(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broken plugin registry names its own stage, not pool release."""
+    config = pytester.parseconfigure()
+    session = pytest.Session.from_config(config)
+    session.items = [cast(pytest.Item, SimpleNamespace(nodeid='test.py::test_a'))]
+    config.stash[ARGUMENTS] = []
+
+    def factory(*_args: object, **_kwargs: object) -> Dict[str, FakeManager]:
+        raise ValueError('Mutacomp settings are broken')
+
+    monkeypatch.setattr('throngtest.runner.throng', factory)
+    monkeypatch.setattr(
+        'throngtest.runner.coverage_plan', lambda *_args: ([], None, None)
+    )
+    settings = Settings(_sources=[])
+    settings.isolates = 1
+    settings.backend = 'probe'
+    with pytest.raises(pytest.exit.Exception) as caught:
+        Runner(settings).pytest_runtestloop(session)
+    message = str(caught.value)
+    assert 'pool (backend=probe): building the backend registry failed' in message
+    assert 'Mutacomp settings are broken' in message
+    assert 'releasing pool' not in message
+
+
+def test_runner_propagates_registry_usage_errors(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not wrap a configuration error raised while building the registry."""
+    config = pytester.parseconfigure()
+    session = pytest.Session.from_config(config)
+    session.items = [cast(pytest.Item, SimpleNamespace(nodeid='test.py::test_a'))]
+    config.stash[ARGUMENTS] = []
+
+    def factory(*_args: object, **_kwargs: object) -> Dict[str, FakeManager]:
+        raise pytest.UsageError('unknown backend plugin')
+
+    monkeypatch.setattr('throngtest.runner.throng', factory)
+    monkeypatch.setattr(
+        'throngtest.runner.coverage_plan', lambda *_args: ([], None, None)
+    )
+    settings = Settings(_sources=[])
+    settings.isolates = 1
+    settings.backend = 'probe'
+    with pytest.raises(pytest.UsageError, match='unknown backend plugin'):
+        Runner(settings).pytest_runtestloop(session)
+
+
+def test_runner_propagates_session_failures_from_registry(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session-failure signal from the registry propagates instead of being wrapped."""
+    config = pytester.parseconfigure()
+    session = pytest.Session.from_config(config)
+    session.items = [cast(pytest.Item, SimpleNamespace(nodeid='test.py::test_a'))]
+    config.stash[ARGUMENTS] = []
+
+    def factory(*_args: object, **_kwargs: object) -> Dict[str, FakeManager]:
+        raise session.Failed('maxfail reached')
+
+    monkeypatch.setattr('throngtest.runner.throng', factory)
+    monkeypatch.setattr(
+        'throngtest.runner.coverage_plan', lambda *_args: ([], None, None)
+    )
+    settings = Settings(_sources=[])
+    settings.isolates = 1
+    settings.backend = 'probe'
+    with pytest.raises(pytest.Session.Failed, match='maxfail reached'):
+        Runner(settings).pytest_runtestloop(session)
+
+
 @pytest.mark.parametrize(
     ('error', 'message'),
     [
-        (RuntimeError('task failed'), 'RuntimeError: task failed'),
+        (RuntimeError('task failed'), 'task failed\n\ntechnical: RuntimeError'),
         (WorkerError('task failed'), 'task failed'),
     ],
 )
@@ -1802,5 +1893,5 @@ def test_runner_wraps_pool_errors_and_exits(
     with pytest.raises(pytest.exit.Exception) as caught:
         Runner(settings).pytest_runtestloop(session)
     assert 'shard 1 (backend=probe)' in str(caught.value)
-    assert 'command return code: 7' in str(caught.value)
+    assert 'command exit code: 7' in str(caught.value)
     assert caught.value.returncode == 3

@@ -164,8 +164,9 @@ def test_preparation_failure_stops_shards_and_tests(
     )
     assert result.ret == pytest.ExitCode.INTERNAL_ERROR
     output = result.stdout.str() + result.stderr.str()
-    assert 'preparing isolate failed' in output
+    assert 'isolate preparation failed while running preparation commands' in output
     assert 'sys.exit(7)' in output
+    assert 'command exit code: 7' in output
     assert 'failed preparation stdout' in output
     assert 'failed preparation stderr' in output
     assert not forbidden.exists()
@@ -322,12 +323,17 @@ def test_backend_error_infers_preparation_stage_and_retains_result() -> None:
     settings.backend = 'probe'
     error = backend_error(preparation, 'executing shard', 0, settings)
     message = str(error)
-    assert 'shard 1 (backend=probe): preparing isolate failed' in message
-    assert 'PreparationCommandFailedError' in message
-    assert 'NotSuccessfulRunError' in message
-    assert 'command return code: 12' in message
-    assert 'stdout:\nnative stdout\n' in message
-    assert 'stderr:\nnative stderr' in message
+    assert (
+        'shard 1 (backend=probe): isolate preparation failed while running preparation commands'
+        in message
+    )
+    assert 'Command failed.' in message
+    assert (
+        'technical: PreparationCommandFailedError -> NotSuccessfulRunError' in message
+    )
+    assert 'command exit code: 12' in message
+    assert 'command stdout:\n  native stdout' in message
+    assert 'command stderr:\n  native stderr' in message
 
 
 @pytest.mark.parametrize('returncode', [0, 9, None])
@@ -347,12 +353,15 @@ def test_backend_error_retains_preparation_result(
     error = backend_error(be, 'preparing isolate', 2, settings)
     message = str(error)
     assert 'shard 3 (backend=directories): preparing isolate failed' in message
-    assert 'NotSuccessfulRunError: backend failure' in message
-    assert f'command return code: {returncode}' in message
+    assert 'backend failure' in message
+    assert f'command exit code: {returncode}' in message
     if output:
-        assert 'stdout:\nfailed stdout\nstderr:\nfailed stderr' in message
+        assert (
+            'command stdout:\n  failed stdout\ncommand stderr:\n  failed stderr'
+            in message
+        )
     else:
-        assert 'stdout:\n\nstderr:\n' in message
+        assert 'command stdout:\n  (empty)\ncommand stderr:\n  (empty)' in message
 
 
 @pytest.mark.parametrize('with_result', [False, True])
@@ -369,9 +378,16 @@ def test_backend_error_preserves_nested_installation_errors(with_result: bool) -
     settings = Settings(_sources=[])
     worker_error = backend_error(error, 'executing shard', 0, settings)
     message = str(worker_error)
-    assert 'shard 1 (backend=directories): installing packages failed' in message
-    assert 'caused by CannotInstallDependencyError: missing dependency' in message
-    assert ('command return code: 8' in message) == with_result
+    assert (
+        'shard 1 (backend=directories): isolate preparation failed while installing packages'
+        in message
+    )
+    assert (
+        'throngtest installs these packages in each isolate: pytest, throngtest'
+        in message
+    )
+    assert 'missing dependency' in message
+    assert ('command exit code: 8' in message) == with_result
     assert ('install stdout' in message) == with_result
     assert ('install stderr' in message) == with_result
 
@@ -385,4 +401,7 @@ def test_backend_error_infers_installation_stage() -> None:
         1,
         settings,
     )
-    assert 'shard 2 (backend=directories): installing packages failed' in str(error)
+    assert (
+        'shard 2 (backend=directories): isolate preparation failed while installing packages'
+        in str(error)
+    )
